@@ -59,6 +59,7 @@ pub struct ScreenState {
     pub tab: Tab,
     pub size: [f32; 2],
     pub in_world: bool,
+    rebuild_pending: bool,
 }
 
 fn tr(key: &str) -> Text {
@@ -212,7 +213,28 @@ fn rect_for(slot: usize) -> [f32; 4] {
     }
 }
 
-fn rebuild_in_place(host: &mut dyn ClientHost, state: &Arc<Mutex<ScreenState>>) {
+/// Queue a rebuild for the next client tick. Option buttons live inside a list widget, so
+/// replacing the screen's widget tree from their click callback would destroy the list and the
+/// button while input is still being dispatched through them.
+fn request_rebuild(state: &Arc<Mutex<ScreenState>>) {
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .rebuild_pending = true;
+}
+
+/// Apply a queued rebuild after the current input callback has returned.
+pub fn apply_pending_rebuild(host: &mut dyn ClientHost, state: &Arc<Mutex<ScreenState>>) {
+    {
+        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.rebuild_pending {
+            return;
+        }
+        g.rebuild_pending = false;
+    }
+    if host.mod_screen() != Some(MOD_ID) {
+        return;
+    }
     let (tab, size, in_world) = {
         let g = state.lock().unwrap_or_else(|e| e.into_inner());
         (g.tab, g.size, g.in_world)
@@ -245,6 +267,7 @@ pub fn mount_from_init(
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         g.size = size;
         g.in_world = in_world;
+        g.rebuild_pending = false;
         g.tab
     };
     let render = host.render_controls();
@@ -279,12 +302,12 @@ fn mount_widgets(
     for (idx, t) in Tab::ALL.iter().copied().enumerate() {
         let x = start_x + idx as f32 * (tab_w + tab_gap);
         let st = Arc::clone(state);
-        let btn = Button::new([x, 22.0, tab_w, 20.0], tr(t.lang_key()), move |_, host| {
+        let btn = Button::new([x, 22.0, tab_w, 20.0], tr(t.lang_key()), move |_, _host| {
             {
                 let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
                 g.tab = t;
             }
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         })
         .active(t != tab);
         widgets.add_button(btn);
@@ -341,7 +364,7 @@ fn build_general(
         move |host| {
             if let Some(next) = next_preset {
                 presets::apply_preset(next, host);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             }
         },
     )
@@ -389,7 +412,7 @@ fn toggle_btn(
         option_label(key, on_off(current)),
         move |host| {
             host.apply_render_controls(&apply(!current));
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     ))
 }
@@ -593,7 +616,7 @@ fn build_quality(
                 AntiAliasingMode::Taa => AntiAliasingMode::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -619,7 +642,7 @@ fn build_quality(
                 caps.metalfx_spatial_scaling,
             ));
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -673,7 +696,7 @@ fn build_quality(
                 _ => 1,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -695,7 +718,7 @@ fn build_quality(
                 caps.metalfx_frame_generation,
             ));
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -824,7 +847,7 @@ fn build_performance(
                     GpuCullingOption::Auto => GpuCullingOption::Off,
                 });
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.gpu_culling == GpuCullingSupport::Offered),
@@ -848,7 +871,7 @@ fn build_performance(
                 EntityCullingOption::Asynchronous => EntityCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -887,7 +910,7 @@ fn build_performance(
                 ParticleCullingOption::Asynchronous => ParticleCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -913,7 +936,7 @@ fn build_performance(
                 LeafCullingOption::Hollow => LeafCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -1046,7 +1069,7 @@ fn build_advanced(
                 PresentModeOption::Immediate => PresentModeOption::Auto,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -1065,7 +1088,7 @@ fn build_advanced(
                 FramePacingOption::Precise => FramePacingOption::Efficient,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -1081,7 +1104,7 @@ fn build_advanced(
                 let mut c = RenderControlsChange::default();
                 c.translucent_batching = Some(!r.translucent_batching);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.translucent_batching_offered),
@@ -1115,7 +1138,7 @@ fn build_hdr(
                     HdrOutputOption::Auto => HdrOutputOption::Off,
                 });
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.hdr_offered && !caps.hdr_held),
@@ -1133,7 +1156,7 @@ fn build_hdr(
                 let mut c = RenderControlsChange::default();
                 c.hdr_smooth_gradients = Some(!r.hdr_smooth_gradients);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.wide_frame_supported),
@@ -1160,7 +1183,7 @@ fn build_hdr(
                 let mut c = RenderControlsChange::default();
                 c.hdr_lighting = Some(!r.hdr_lighting);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.hdr_active && !caps.hdr_pack_lights),
