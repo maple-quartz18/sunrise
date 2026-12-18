@@ -2393,9 +2393,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "metal-rust"
+version = "1.0.0"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=3c672a8df96635d3f8aa51969b11bec47b2ac9f7#3c672a8df96635d3f8aa51969b11bec47b2ac9f7"
+dependencies = [
+ "metal-rust-ffi",
+ "raw-window-handle",
+]
+
+[[package]]
 name = "metal-rust-ffi"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=e927e8a40ae3ab80859ece952ec87d1df69600fb#e927e8a40ae3ab80859ece952ec87d1df69600fb"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=3c672a8df96635d3f8aa51969b11bec47b2ac9f7#3c672a8df96635d3f8aa51969b11bec47b2ac9f7"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -5414,6 +5423,7 @@ name = "sunrise-mod-render"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "metal-rust",
  "metal-rust-ffi",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
@@ -6887,6 +6897,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "metal-rust",
  "metal-rust-ffi",
  "naga",
  "naga-types",

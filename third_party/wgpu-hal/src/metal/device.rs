@@ -537,6 +537,14 @@ impl super::Device {
         // retain and callers must honor the native device's thread contract.
         unsafe { metal_rust_ffi::Device::from_mtl_device(&self.shared.device) }
     }
+
+    /// Returns the safe Metal-Rust facade for this HAL device's exact native MTLDevice.
+    ///
+    /// This permits independent Metal 4 work on the same device. It does not route wgpu's
+    /// command buffers through Metal-Rust or synchronize external work with wgpu submissions.
+    pub fn metal_rust_facade_device(&self) -> metal_rust::Device {
+        metal_rust::Device::from_ffi_device(self.metal_rust_device())
+    }
 }
 
 impl crate::Device for super::Device {

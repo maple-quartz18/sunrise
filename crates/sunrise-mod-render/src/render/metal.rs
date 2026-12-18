@@ -264,6 +264,40 @@ mod tests {
         let (device, _queue) =
             pollster::block_on(adapter.request_device(&Default::default())).expect("wgpu device");
 
+        // Exercise a real Metal 4 submission on the exact MTLDevice owned by wgpu-hal.
+        // SAFETY: the guard stays alive through the interop operation; no wgpu resource is
+        // accessed or destroyed by the Metal 4 submission, and the device remains alive.
+        let hal_device =
+            unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal HAL device");
+        let metal4_device = hal_device.metal_rust_facade_device();
+        let metal4_queue = metal4_device
+            .new_mtl4_command_queue()
+            .expect("Metal 4 command queue on wgpu device");
+        let allocator = metal4_device
+            .new_mtl4_command_allocator()
+            .expect("Metal 4 command allocator");
+        let buffer = metal4_device
+            .new_buffer(16, metal_rust::ResourceOptions::SHARED)
+            .expect("shared Metal buffer");
+        let mut recording = metal4_device
+            .new_mtl4_command_buffer()
+            .expect("Metal 4 command buffer")
+            .begin(&allocator, None)
+            .expect("begin Metal 4 recording");
+        recording
+            .compute_encoder()
+            .expect("Metal 4 compute encoder")
+            .fill_buffer(&buffer, 0..16, 0xA5)
+            .expect("encode Metal 4 buffer fill");
+        let ended = recording.end().expect("end Metal 4 recording");
+        let completed = metal4_queue
+            .submit(vec![ended], None)
+            .expect("submit Metal 4 command buffer")
+            .wait()
+            .expect("wait for Metal 4 completion");
+        assert_eq!(completed.count(), 1);
+        assert_eq!(buffer.read(0, 16).expect("read shared buffer"), [0xA5; 16]);
+
         // SAFETY: this test creates the texture and both devices on the same thread. It imports
         // the texture before any GPU access, uses its exact format and dimensions, and declares
         // UNINITIALIZED because the test never reads the texture contents.

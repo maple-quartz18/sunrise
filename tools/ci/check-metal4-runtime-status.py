@@ -18,6 +18,13 @@ checks = {
     "crates/sunrise-mod-render/src/render/metal.rs": [
         "Imports a Metal-Rust 2D texture into the game's wgpu Metal device.",
         "texture_from_raw(",
+        "metal_rust_facade_device()",
+        "new_mtl4_command_queue()",
+        ".wait()",
+    ],
+    "third_party/wgpu-hal/src/metal/device.rs": [
+        "metal_rust_facade_device",
+        "metal_rust::Device::from_ffi_device",
     ],
 }
 for relative, needles in checks.items():
@@ -30,8 +37,9 @@ report = (ROOT / "docs/metal4-runtime-status.md").read_text()
 for phrase in (
     "Traditional Metal command buffers",
     "Metal 4 capability detection",
-    "Metal-Rust | Texture interop only",
-    "does not depend on Metal-Rust",
+    "standalone Metal 4 submission",
+    "Sunrise's regular wgpu queue is",
+    "Real Sunrise frame interpolation fixture | Not verified",
 ):
     if phrase not in report:
         raise SystemExit(f"docs/metal4-runtime-status.md: missing status phrase: {phrase}")

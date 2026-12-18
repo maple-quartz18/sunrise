@@ -12,8 +12,11 @@ interop used by `sunrise-mod-render`.
 | Game rendering backend | Native Metal backend, not Metal 4. | `sunrise-client-render` enables wgpu's `metal` backend. |
 | Game command recording and submit | Traditional Metal command buffers. | `third_party/wgpu-hal/src/metal/command.rs` creates `MTLCommandBuffer` objects and render/compute/blit encoders; `third_party/wgpu-hal/src/metal/mod.rs` submits with `commit()` and presents with `presentDrawable`. |
 | Metal 4 capability detection | Present, not a Metal 4 execution path. | `third_party/wgpu-hal/src/metal/adapter.rs` checks `MTLGPUFamily::Metal4` for capabilities. |
-| Metal-Rust | Texture interop only. | `crates/sunrise-mod-render/src/render/metal.rs` imports Metal-Rust textures into the existing wgpu Metal device. It does not own wgpu's queue, encoders, submission, or presentation. |
-| Real Sunrise frame fixture | Implemented in the working tree; requires game assets/runtime to execute. | `crates/sunrise-client-render/src/gfx/frame_gen/fixture.rs` captures a real renderer fixture for frame generation and Metal texture interop. |
+| Metal-Rust device bridge | HAL can wrap its exact native `MTLDevice` in the Metal-Rust safe facade. | `third_party/wgpu-hal/src/metal/device.rs` returns a facade device via the audited FFI owner. |
+| Metal 4 command smoke test | Passed on the local M6. | `crates/sunrise-mod-render/src/render/metal.rs` obtains the wgpu HAL device, creates an MTL4 queue and allocator, records a buffer fill, submits, waits, and verifies all 16 readback bytes. |
+| Texture import | Passed on the local M6. | The same real-device test imports a Metal-Rust texture into wgpu and checks its dimensions. This verifies import/identity, not external GPU synchronization. |
+| Real Sunrise rendering | Passed on the local M6 using the built client and installed game resources. | The game loaded a world and presented frames through the existing Metal backend. |
+| Real Sunrise frame interpolation fixture | Not verified. | The game process ran, but the fixture output directory stayed empty; no interpolated frame was captured. |
 
 ## Why Metal 4 is not a queue swap
 
@@ -26,15 +29,24 @@ existing game draws execute on it.
 
 ## Verified local API baseline
 
-The pinned Metal-Rust checkout (`../metal-rust`, local branch `codex/metal4-metal-rust-renderer`)
-contains safe MTL4 queue/buffer typestates and render/compute encoder facades. The installed
-macOS SDK declares `newMTL4CommandQueue` as available starting macOS 26.0. The repository's
-current wgpu HAL does not depend on Metal-Rust and has no MTL4 command path.
+The pinned Metal-Rust checkout contains safe MTL4 queue/buffer typestates and render/compute
+encoder facades. Sunrise pins the FFI and safe facade at the same revision. The installed macOS
+SDK declares `newMTL4CommandQueue` as available starting macOS 26.0. The smoke test proves one
+standalone Metal 4 submission on the HAL device's native device; Sunrise's regular wgpu queue is
+still the legacy command path.
 
-## Next implementation boundary
+## Remaining work
 
-The next implementation belongs in the wgpu fork (`third_party/wgpu-hal`): add a separately
-selectable MTL4 execution backend behind the existing wgpu Metal API, then prove one minimal
-render submission and drawable presentation before migrating the full encoder. The runtime
-fixture and texture import are prerequisites for testing the shared-device handoff, not proof
-that this migration is complete.
+| Item | State | Next evidence needed |
+| --- | --- | --- |
+| Fork branch and draft PR | Open: [sunrise PR #8361](https://github.com/sunrise-org/sunrise/pull/8361). | Maintainer review. |
+| CI | Not run: the draft PR has no check jobs; contributor credentials cannot approve the upstream workflow. | Maintainer/admin enables the PR checks, then fix any failures. |
+| Device bridge and isolated MTL4 submit | Implemented; M6 readback passed. | Continue using the bridge in the HAL execution path. |
+| Resource creation and hazard tracking | Not migrated. | Map wgpu allocations, usage transitions, and cross-queue synchronization to Metal-Rust objects without breaking wgpu lifetime and validation rules. |
+| Render/compute/blit command recording | Not migrated. | Add MTL4 encoders behind the HAL interfaces and verify parity for each operation family. |
+| Queue submit and presentation | Not migrated. | Submit regular wgpu work through MTL4 and present real `CAMetalDrawable` frames with correct frame lifetime. |
+| Frame interpolation fixture | Implemented, but did not capture output in the live run. | Trigger the configured frame-generation path and verify that the captured output is a generated intermediate frame. |
+
+The isolated MTL4 smoke test is a device/queue/submit/synchronization proof only. It does not claim
+that game rendering uses Metal 4; that requires the remaining HAL migration and real drawable
+presentation tests above.
