@@ -529,6 +529,14 @@ impl super::Device {
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
         &self.shared.device
     }
+
+    /// Returns a Metal-Rust owner for this HAL device's exact native MTLDevice.
+    /// This is an interop entry point, not a switch of the HAL command path.
+    pub fn metal_rust_device(&self) -> metal_rust_ffi::Device {
+        // SAFETY: the retained device is live; the wrapper adds an independent
+        // retain and callers must honor the native device's thread contract.
+        unsafe { metal_rust_ffi::Device::from_mtl_device(&self.shared.device) }
+    }
 }
 
 impl crate::Device for super::Device {

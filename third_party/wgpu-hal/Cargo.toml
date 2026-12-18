@@ -124,6 +124,7 @@ metal = [
     "dep:profiling",
     "dep:smallvec",
     "dep:raw-window-metal",
+    "dep:metal-rust-ffi",
 ]
 portable-atomic = [
     "dep:portable-atomic",
@@ -452,6 +453,11 @@ features = [
 ]
 optional = true
 default-features = false
+
+[target.'cfg(target_vendor = "apple")'.dependencies.metal-rust-ffi]
+git = "https://github.com/maple-quartz18/Metal-Rust"
+rev = "e927e8a40ae3ab80859ece952ec87d1df69600fb"
+optional = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2-quartz-core]
 version = "0.3.2"
