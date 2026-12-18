@@ -1470,5 +1470,13 @@
     "path": "crates/sunrise-client/src/cut_layout/game/network/remote/camera_view_tests.rs",
     "reason": "run by tools/test_camera_effects_parity.py",
     "rationale": "Parity-harness step in tools/ci/ignored-tests/parity-harness-camera-effects.txt; tools/test_camera_effects_parity.py records the vanilla 26.3 camera-effects witness into .local and runs this test against it through SUNRISE_CAMERA_EFFECTS_WITNESS, so no recorded vanilla data is committed."
+  },
+  {
+    "package": "sunrise-mod-render",
+    "target": "lib",
+    "test": "render::metal::tests::imports_a_metal_texture_into_the_matching_wgpu_device",
+    "path": "crates/sunrise-mod-render/src/render/metal.rs",
+    "reason": "requires a macOS Metal adapter; run with --ignored --nocapture",
+    "rationale": "Explicit manual runner by-hand in tools/ci/ignored-tests/manual-sunrise-mod-render.txt: validates Metal-Rust texture import through macOS Metal wgpu, which the regular Vulkan GPU lane cannot run."
   }
 ]

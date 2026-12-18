@@ -12,6 +12,7 @@
 //! own passes, the tone curve, the HUD's layer and `Hdr::present`, as the real frame's
 //! does (`Renderer::draw_generated`).
 
+mod fixture;
 #[cfg(test)]
 mod hdr_tests;
 mod interpolation;
@@ -81,6 +82,8 @@ pub struct FrameGen {
     made: u32,
     shown_since: Instant,
     pub made_share: Option<f32>,
+    /// Opt-in real-scene capture for the MetalFX interpolation hardware test.
+    fixture: fixture::Capture,
 }
 
 /// What runs on the GPU for one screen size.
@@ -132,6 +135,7 @@ impl FrameGen {
             made: 0,
             shown_since: Instant::now(),
             made_share: None,
+            fixture: fixture::Capture::from_env(),
         }
     }
 
@@ -379,6 +383,22 @@ impl FrameGen {
                 scene_change: gpu.flow.scene_change(),
             },
         );
+        if let Some((depth, motion)) = gpu.interpolation.fixture_inputs() {
+            self.fixture.record(
+                device,
+                encoder,
+                gpu.world.texture(),
+                depth,
+                motion,
+                gpu.interpolation.output().texture(),
+                fixture::CameraMetadata {
+                    delta_time: self.interval.as_secs_f32(),
+                    near_plane: camera.near,
+                    far_plane: camera.far,
+                    field_of_view_degrees: camera.fov_y.to_degrees(),
+                },
+            );
+        }
         gpu.reset = false;
         if debug() == Some("motion") {
             post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
@@ -441,6 +461,16 @@ impl FrameGen {
             }
         };
         let _ = send.send(pair);
+    }
+}
+
+impl FrameGen {
+    /// Start the opt-in fixture's readback after the frame submission that recorded its copies.
+    pub(super) fn fixture_after_submit(
+        &mut self,
+        device: wgpu::Device,
+    ) -> Option<super::submit::AfterSubmit> {
+        self.fixture.after_submit(device)
     }
 }
 

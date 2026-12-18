@@ -50,7 +50,8 @@ impl Renderer {
         let gpu = gpu.map(|g| Box::new(g) as submit::AfterSubmit);
         // A mod's readback copies, mapped as the frame that holds them is submitted.
         let mods = self.mod_gpu.readbacks_submitted();
-        chain(chain(chain(cull, gpu), lightmap), mods)
+        let fixture = self.frame_gen.fixture_after_submit(self.device.clone());
+        chain(chain(chain(chain(cull, gpu), lightmap), mods), fixture)
     }
     /// Frame `frame`'s statistics shown, unless a newer frame's are: a CPU frame's as it is
     /// drawn, a GPU frame's when its counts come back (`GpuCulling::collect`).

@@ -640,6 +640,14 @@ impl Interpolation {
     pub fn output(&self) -> &wgpu::TextureView {
         &self.output
     }
+
+    /// The actual game frame-generation inputs and FSR's made frame, for the opt-in
+    /// MetalFX fixture capture. The depth and motion are Sunrise's prepared, dilated
+    /// fields at render resolution; motion is UV displacement toward the previous frame.
+    pub(super) fn fixture_inputs(&self) -> Option<(&wgpu::Texture, &wgpu::Texture)> {
+        let render = self.render.as_ref()?;
+        Some((render.dilated_depth.texture(), render.dilated_mv.texture()))
+    }
 }
 
 #[cfg(test)]

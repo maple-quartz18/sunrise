@@ -1,0 +1,2 @@
+# sunrise-mod-render's device tests: run manually on an Apple machine with a Metal GPU.
+sunrise-mod-render render::metal::tests::imports_a_metal_texture_into_the_matching_wgpu_device by-hand manual # verifies Metal-Rust texture import through the macOS Metal wgpu backend

@@ -13,6 +13,10 @@ pub use generated::{
 };
 pub use wgpu;
 
+/// Apple Metal resources that native mods can import into the game's wgpu Metal device.
+#[cfg(target_os = "macos")]
+pub mod metal;
+
 /// Whether a mixin build installed a patched copy of the free function `$function` of this
 /// module. The prebuilt game's staging pass answers it from the function's replacement slot; a
 /// build without replacement slots has no patched functions.
