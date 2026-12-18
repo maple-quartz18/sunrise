@@ -50,3 +50,19 @@ still the legacy command path.
 The isolated MTL4 smoke test is a device/queue/submit/synchronization proof only. It does not claim
 that game rendering uses Metal 4; that requires the remaining HAL migration and real drawable
 presentation tests above.
+
+## Latest local validation
+
+On 2026-12-19, the ignored real-device test was rerun on a Mac mini with Apple M6 and macOS
+27.2.1. Command:
+
+```sh
+cargo test -p sunrise-mod-render --lib imports_a_metal_texture_into_the_matching_wgpu_device -- --ignored --nocapture
+```
+
+Result: passed (1 test, 0 failures). The test created the MTL4 queue from wgpu-hal's retained
+device, submitted a Metal 4 buffer fill, read back all 16 expected bytes, and imported a
+Metal-Rust texture into the same wgpu device. The import routine checks native `MTLDevice`
+pointer identity before creating the HAL texture. This closes the audited device-import and
+standalone MTL4-submit proof on the local machine. It does not yet connect a wgpu render
+submission or game drawable to that MTL4 queue.
