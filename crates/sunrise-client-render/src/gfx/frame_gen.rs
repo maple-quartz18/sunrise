@@ -125,6 +125,8 @@ struct Gpu {
     output_group: wgpu::BindGroup,
     /// The actual source used by the generated-frame debug view this frame.
     debug_group: Option<wgpu::BindGroup>,
+    /// Whether the last MetalFX frame used a separately prepared color source.
+    metalfx_external_color: Option<bool>,
     /// The next interpolation has no previous frame.
     reset: bool,
 }
@@ -367,6 +369,7 @@ impl FrameGen {
                 world_group: post.bind(device, &world),
                 output_group: post.bind(device, interpolation.output()),
                 debug_group: None,
+                metalfx_external_color: None,
                 interpolation,
                 world,
                 reset: true,
@@ -396,6 +399,9 @@ impl FrameGen {
     /// Draw the made frame's world onto `generated`. `peak`: on the float frame, the
     /// display's peak in paper whites (`OpticalFlow::dispatch`). Returns false when there is
     /// no made frame (the first after a reset): `generated` then holds this frame's world.
+    /// `metalfx_color` optionally replaces only the native interpolator's color
+    /// input; the caller must submit its producer in `encoder` and compose the
+    /// returned frame in the same color space as that input.
     #[allow(clippy::too_many_arguments)]
     pub fn generate(
         &mut self,
@@ -406,15 +412,26 @@ impl FrameGen {
         generated: &wgpu::TextureView,
         camera: &Camera,
         peak: Option<f32>,
+        metalfx_color: Option<&wgpu::Texture>,
     ) -> bool {
         let now = camera.frame_time;
         let (frame_delta, long_gap) =
             interpolation_delta(self.last_interpolation.replace(now), now, self.interval);
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
         gpu.debug_group = None;
+        let color_changed = self.metal_requested
+            && gpu
+                .metalfx_external_color
+                .is_some_and(|previous| previous != metalfx_color.is_some());
+        if self.metal_requested {
+            gpu.metalfx_external_color = Some(metalfx_color.is_some());
+        } else {
+            gpu.metalfx_external_color = None;
+        }
         let reset = gpu.reset
             || camera.reproject.is_none()
             || long_gap
+            || color_changed
             || (!self.metal_requested && gpu.flow.is_none());
         let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
         let motion = self
@@ -459,6 +476,8 @@ impl FrameGen {
             },
             self.metal_requested,
         );
+        #[cfg(not(target_os = "macos"))]
+        let _ = metalfx_color;
         #[cfg(target_os = "macos")]
         let mut metalfx_output = None;
         if let Some((depth, motion)) = gpu.interpolation.fixture_inputs() {
@@ -478,11 +497,12 @@ impl FrameGen {
                 }
                 let inputs = self.metalfx.as_mut().expect("created above");
                 inputs.prepare(device, encoder, motion, camera.render_size);
+                let color = metalfx_color.unwrap_or_else(|| gpu.world.texture());
                 match inputs.generate(
                     device,
                     queue,
                     encoder,
-                    gpu.world.texture(),
+                    color,
                     depth,
                     camera,
                     frame_delta.as_secs_f32(),
@@ -494,7 +514,7 @@ impl FrameGen {
                             self.fixture.record(
                                 device,
                                 encoder,
-                                gpu.world.texture(),
+                                color,
                                 depth,
                                 motion,
                                 midpoint,
@@ -730,6 +750,7 @@ impl super::Renderer {
             made_onto.0,
             camera,
             peak,
+            None,
         );
         // With HDR output, a reset's world too under the debug view, which shows `generated`.
         if made || peak.is_some() && generated_only() {

@@ -88,6 +88,10 @@ output rather than the FSR output.
   The HDR pipeline needs a separate tone-mapped world input and matching output
   composition before this discrepancy can be considered resolved. See
   <https://developer.apple.com/videos/play/wwdc2025/211/>.
+- The interpolator can now accept a separately prepared world texture and resets
+  history when switching to or from it. A Metal GPU test checks the tone-mapped
+  input and its output; the production renderer does not yet select this input,
+  because generated-frame overlays still need matching post-tone-map composition.
 - No comparative frame-time, GPU-time or energy benchmark is claimed. Dynamic
   objects, particles, transparency, shader packs, resize and HDR transitions need
   broader in-game visual coverage.

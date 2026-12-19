@@ -169,6 +169,16 @@ impl Run {
     /// world onto `made`. Whether there is a made frame.
     #[allow(unsafe_code)] // The test owns the queue, event and consumer textures.
     fn frame(&mut self, pixels: &[[f32; 4]], made: &wgpu::TextureView) -> bool {
+        self.frame_with_tone(pixels, made, None)
+    }
+
+    #[allow(unsafe_code)] // The test owns the queue, event and consumer textures.
+    fn frame_with_tone(
+        &mut self,
+        pixels: &[[f32; 4]],
+        made: &wgpu::TextureView,
+        tone: Option<&hdr::Hdr>,
+    ) -> bool {
         self.camera.frame_time = std::time::Instant::now();
         let (device, queue) = (&self.device, &self.queue);
         let world = self.fg.world(device, &self.post, &self.config, self.format);
@@ -176,6 +186,18 @@ impl Run {
         let source = upload(device, queue, pixels);
         self.post
             .finish_with(&mut encoder, &world, &self.post.bind(device, &source), None);
+        let toned = tone.map(|hdr| {
+            let target = texture(device, FLOAT);
+            let binding = hdr.tonemap_binding(device, &world).unwrap();
+            hdr.begin(queue, true);
+            hdr.tonemap_into(
+                &mut encoder,
+                &binding,
+                &target.create_view(&Default::default()),
+                None,
+            );
+            target
+        });
         let made = self.fg.generate(
             device,
             queue,
@@ -184,6 +206,7 @@ impl Run {
             made,
             &self.camera,
             (self.format == FLOAT).then_some(PEAK),
+            toned.as_ref(),
         );
         #[cfg(target_os = "macos")]
         if let Some(completion) = self.fg.take_metalfx_completion() {
@@ -492,6 +515,7 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
             &made_view,
             &run.camera,
             Some(PEAK),
+            None,
         );
         if let Some(completion) = run.fg.take_metalfx_completion() {
             // SAFETY: this test owns the device, queue and consumer resources.
@@ -704,6 +728,62 @@ fn hdr_output_shows_a_made_frame_as_the_real_one() {
         "{off} of {} channels differ, by {most:?} PQ codes at most",
         real.len()
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_interpolates_a_separately_tonemapped_hdr_world() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut run) = Run::new() else {
+        panic!("Metal GPU required")
+    };
+    run.fg.metal_requested = true;
+    let mut hdr = hdr::Hdr::new(&run.device, &run.queue, FLOAT, hdr::Output::Pq, true);
+    hdr.paper_white = 203.0;
+    hdr.peak = 1000.0;
+    let pixels = vec![[4.0, 3.0, 2.0, 1.0]; (SIZE[0] * SIZE[1]) as usize];
+    let source = upload(&run.device, &run.queue, &pixels);
+    let expected = texture(&run.device, FLOAT);
+    let mut encoder = run.device.create_command_encoder(&Default::default());
+    hdr.begin(&run.queue, true);
+    let binding = hdr.tonemap_binding(&run.device, &source).unwrap();
+    hdr.tonemap_into(
+        &mut encoder,
+        &binding,
+        &expected.create_view(&Default::default()),
+        None,
+    );
+    run.queue.submit([encoder.finish()]);
+    let made = texture(&run.device, FLOAT);
+    let view = made.create_view(&Default::default());
+    for _ in 0..3 {
+        run.frame(&pixels, &view);
+    }
+    assert!(run.frame(&pixels, &view));
+    assert!(
+        !run.frame_with_tone(&pixels, &view, Some(&hdr)),
+        "changing the color source must reset temporal history"
+    );
+    for _ in 0..20 {
+        run.frame_with_tone(&pixels, &view, Some(&hdr));
+    }
+    assert!(run.frame_with_tone(&pixels, &view, Some(&hdr)));
+    let expected = read_float(&run.device, &run.queue, &expected);
+    let actual = read_float(&run.device, &run.queue, &made);
+    let center = (SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize;
+    assert!(
+        expected[center][0] < 3.9,
+        "HDR tone curve must change the input"
+    );
+    for channel in 0..3 {
+        assert!(
+            (actual[center][channel] - expected[center][channel]).abs() < 0.05,
+            "channel {channel}: interpolated {:?}, expected {:?}",
+            actual[center],
+            expected[center]
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]
