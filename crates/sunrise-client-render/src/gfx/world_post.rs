@@ -496,7 +496,7 @@ impl Post {
         window: [u32; 2],
         always: bool,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        if self.scale == 1.0 && !self.antialias && !self.taa_on && !always {
+        if self.scale == 1.0 && !self.antialias && !self.taa_on && !self.spatial_on && !always {
             self.target = None;
             return None;
         }
@@ -942,7 +942,9 @@ mod tests {
         post.upscale = 2.0;
         post.set_spatial_scaling(true);
         let (source, _) = post
-            .prepare(&device, [128, 128], true)
+            // No TAA, FXAA, frame generation or shader pack forces a target.
+            // Spatial scaling itself must create its low-resolution source.
+            .prepare(&device, [128, 128], false)
             .expect("spatial targets");
         assert_eq!(
             (source.texture().width(), source.texture().height()),
@@ -959,7 +961,9 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let output_view = output.create_view(&Default::default());
@@ -984,8 +988,46 @@ mod tests {
             .expect("spatial encoding");
         let mut after = device.create_command_encoder(&Default::default());
         post.finish_spatial(&mut after, &output_view, group, None);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("MetalFX spatial standalone readback"),
+            size: 128 * 128 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        after.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(128 * 8),
+                    rows_per_image: Some(128),
+                },
+            },
+            output.size(),
+        );
         // SAFETY: strict gating was enabled before the consumer encoder was created.
-        unsafe { completion.submit(&queue, vec![after.finish()]) }.unwrap();
+        let submitted = unsafe { completion.submit(&queue, vec![after.finish()]) }.unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submitted),
+                timeout: None,
+            })
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = readback.slice(..).get_mapped_range().unwrap();
+        let center = (64 * 128 + 64) * 8;
+        let red = u16::from_le_bytes([data[center], data[center + 1]]);
+        assert!(
+            (0x3bf0..=0x3c10).contains(&red),
+            "standalone spatial red: {red:#x}"
+        );
+        drop(data);
+        readback.unmap();
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
     use super::*;
