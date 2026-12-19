@@ -1,4 +1,12 @@
 # sunrise-client-render's ignored tests that never run in the daily shards, and who runs them (README.md: `manual`).
+sunrise-client-render gfx::world_post::tests::metalfx_spatial_three_stage_submission by-hand manual # requires a MetalFX-capable macOS device
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_sdr_frames_flow_through_sunrise_renderer by-hand manual # requires Apple MetalFX and SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_fixture_records_pixel_motion_and_generated_frames by-hand manual # requires Apple MetalFX and SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_unavailable_returns_to_real_frames by-hand manual # requires Apple MetalFX and SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_spatial_and_interpolation_share_the_render_pipeline by-hand manual # requires MetalFX spatial scaling and interpolation on macOS
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints by-hand manual # requires MetalFX interpolation and HDR rendering on macOS
+sunrise-client-render gfx::gpu_culling::tests::metal4_draws_what_the_integer_test_keeps by-hand manual # requires macOS Metal 4 hardware
+sunrise-client-render gfx::gpu_culling::tests::metal4_icb_compiles_real_terrain_pipelines by-hand manual # requires Metal 4 and the ICB test environment variables
 sunrise-client-render uniform_initial_render::authored_defaults_render_and_runtime_values_override_including_zero by-hand manual # requires a host GPU; run with --ignored --nocapture
 sunrise-client-render fragment_output_components::component_qualified_outputs_write_their_own_channels by-hand manual # requires a host GPU; run with --ignored --nocapture
 sunrise-client-render atomic_member_values::reads_of_atomic_members_see_the_atomic_updates by-hand manual # requires a host GPU; run with --ignored --nocapture

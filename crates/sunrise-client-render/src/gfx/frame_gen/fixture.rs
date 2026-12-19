@@ -17,6 +17,8 @@ pub(super) struct CameraMetadata {
     pub near_plane: f32,
     pub far_plane: f32,
     pub field_of_view_degrees: f32,
+    /// MetalFX receives pixel displacement; Sunrise's FSR path uses UVs.
+    pub motion_in_pixels: bool,
 }
 
 struct Plane {
@@ -41,6 +43,15 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    #[cfg(test)]
+    pub fn in_directory(directory: PathBuf) -> Self {
+        Self {
+            directory: Some(directory),
+            next_frame: 0,
+            pending: None,
+        }
+    }
+
     pub fn from_env() -> Self {
         let directory = std::env::var_os("SUNRISE_METALFX_FIXTURE_DIR")
             .filter(|value| !value.is_empty())
@@ -212,9 +223,12 @@ impl Capture {
                 drop(bytes);
                 plane.buffer.unmap();
             }
-            manifest.push_str(
-                "motion_convention = \"previous_uv_minus_current_uv; scale_x=motion_width; scale_y=motion_height\"\n",
-            );
+            let motion_convention = if pending.camera.motion_in_pixels {
+                "previous_minus_current in render pixels; MetalFX scale_x=1; scale_y=1"
+            } else {
+                "previous_uv_minus_current_uv; scale_x=motion_width; scale_y=motion_height"
+            };
+            manifest.push_str(&format!("motion_convention = \"{motion_convention}\"\n"));
             manifest.push_str(
                 "depth_convention = \"Sunrise reversed-Z dilated depth (0 far, 1 near), R32Float\"\n",
             );

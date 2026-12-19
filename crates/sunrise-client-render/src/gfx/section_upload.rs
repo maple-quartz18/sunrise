@@ -902,6 +902,9 @@ impl Renderer {
     }
     /// Drops every section, for a level whose chunks hold `layout`.
     pub fn clear_sections(&mut self, layout: crate::chunk::ColumnLayout) {
+        // This includes world and dimension changes; previous images and entity
+        // motion must not be interpolated into the newly loaded scene.
+        self.frame_gen.reset_history();
         if let Some(copies) = &mut self.capture_copies {
             *copies = capture::Copies::default();
         }

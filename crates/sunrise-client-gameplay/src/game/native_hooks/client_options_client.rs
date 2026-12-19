@@ -257,6 +257,7 @@ impl crate::game::ClientGame<'_> {
         out.frame_generation = match s.frame_generation {
             g::FrameGeneration::Off => FrameGenerationMode::Off,
             g::FrameGeneration::Fsr31 => FrameGenerationMode::Fsr31,
+            g::FrameGeneration::MetalFx => FrameGenerationMode::MetalFx,
         };
         out.chunk_updates = s.chunk_updates as u16;
         out.upload_budget_kib = s.upload_budget_kib;
@@ -330,6 +331,19 @@ impl crate::game::ClientGame<'_> {
 
         let output = self.client.chat_ui.options.effective_output();
         let mut caps = RenderControlCapabilities::default();
+        caps.metalfx_frame_generation = self
+            .client
+            .renderer
+            .0
+            .as_ref()
+            .map(|renderer| renderer.metalfx_frame_generation_supported())
+            .or_else(|| {
+                self.client
+                    .render_snapshot
+                    .get()
+                    .map(|snapshot| snapshot.metalfx_frame_generation)
+            })
+            .unwrap_or(false);
         caps.gpu_culling = match g::gpu_culling_offer() {
             g::GpuCullingOffer::Unsupported => GpuCullingSupport::Unsupported,
             g::GpuCullingOffer::Software => GpuCullingSupport::Software,
@@ -429,6 +443,7 @@ impl crate::game::ClientGame<'_> {
             s.frame_generation = match v {
                 FrameGenerationMode::Off => g::FrameGeneration::Off,
                 FrameGenerationMode::Fsr31 => g::FrameGeneration::Fsr31,
+                FrameGenerationMode::MetalFx => g::FrameGeneration::MetalFx,
             };
         }
         if let Some(v) = change.chunk_updates {

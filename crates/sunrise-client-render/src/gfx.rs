@@ -740,8 +740,27 @@ impl Renderer {
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
-    /// Frame generation on or off (FSR 3.1's frame interpolation).
-    pub fn set_frame_generation(&mut self, on: bool) {
+    /// Whether the current device supports Metal 4 frame interpolation.
+    pub fn metalfx_frame_generation_supported(&self) -> bool {
+        *self.metalfx_frame_generation_support.get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                sunrise_metalfx::interpolation::Interpolator::supported(&self.device)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                false
+            }
+        })
+    }
+    /// Select the frame generation algorithm.
+    pub fn set_frame_generation(&mut self, mode: crate::graphics::FrameGeneration) {
+        let on = mode != crate::graphics::FrameGeneration::Off
+            && (mode != crate::graphics::FrameGeneration::MetalFx || cfg!(target_os = "macos"));
+        if self.frame_gen.metal_requested != (mode == crate::graphics::FrameGeneration::MetalFx) {
+            self.frame_gen.stop();
+        }
+        self.frame_gen.metal_requested = mode == crate::graphics::FrameGeneration::MetalFx;
         if !on {
             self.frame_gen.stop();
         }

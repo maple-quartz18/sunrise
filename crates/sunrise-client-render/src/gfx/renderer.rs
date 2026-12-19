@@ -408,6 +408,7 @@ pub struct Renderer {
     pub(crate) world_post: world_post::Post,
     /// Frame generation (Sunrise setting).
     pub(crate) frame_gen: frame_gen::FrameGen,
+    pub(crate) metalfx_frame_generation_support: std::sync::OnceLock<bool>,
     /// The entities' texture atlas (`entity_group`'s), for frame generation's motion.
     pub(crate) entity_atlas: wgpu::TextureView,
     /// HDR output (Sunrise setting): `Some` while the swapchain is HDR.

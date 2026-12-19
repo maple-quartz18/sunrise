@@ -16,6 +16,8 @@ mod fixture;
 #[cfg(test)]
 mod hdr_tests;
 mod interpolation;
+#[cfg(target_os = "macos")]
+mod metalfx;
 pub(in crate::gfx) mod motion;
 mod optical_flow;
 
@@ -53,6 +55,7 @@ fn debug() -> Option<&'static str> {
 
 pub struct FrameGen {
     pub on: bool,
+    pub metal_requested: bool,
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
@@ -84,6 +87,8 @@ pub struct FrameGen {
     pub made_share: Option<f32>,
     /// Opt-in real-scene capture for the MetalFX interpolation hardware test.
     fixture: fixture::Capture,
+    #[cfg(target_os = "macos")]
+    metalfx: Option<metalfx::Inputs>,
 }
 
 /// What runs on the GPU for one screen size.
@@ -120,6 +125,7 @@ impl FrameGen {
     pub fn new() -> Self {
         Self {
             on: false,
+            metal_requested: false,
             paused: false,
             refused: false,
             gpu: None,
@@ -136,6 +142,8 @@ impl FrameGen {
             shown_since: Instant::now(),
             made_share: None,
             fixture: fixture::Capture::from_env(),
+            #[cfg(target_os = "macos")]
+            metalfx: None,
         }
     }
 
@@ -152,6 +160,15 @@ impl FrameGen {
         self.made_share = None;
         (self.real, self.made) = (0, 0);
         self.last = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.metalfx = None;
+        }
+        self.reset_history();
+    }
+
+    /// Forget the prior scene without tearing down the presentation thread.
+    pub(super) fn reset_history(&mut self) {
         self.previous = None;
         self.hand.clear();
         if let Some(motion) = &mut self.motion {
@@ -214,11 +231,19 @@ impl FrameGen {
     }
 
     /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
-    /// (relative to `camera`); `None` on the first frame.
+    /// (relative to `camera`); `None` on the first frame or after a large teleport.
     pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
+        // A jump of more than four chunks in one rendered frame is not useful
+        // motion for interpolation. Seed a new history instead of blending two
+        // unrelated locations. Ordinary high-speed movement stays continuous.
+        const MAX_FRAME_TRAVEL: f64 = 64.0;
         let current = view_proj.as_dmat4();
         let previous = self.previous.replace((current, camera));
-        previous.map(|(p, pc)| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+        previous.and_then(|(p, pc)| {
+            let distance = (camera - pc).length();
+            (distance.is_finite() && distance <= MAX_FRAME_TRAVEL)
+                .then(|| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+        })
     }
 
     /// Frames to draw the real and the made frame into, from the present thread's
@@ -362,8 +387,10 @@ impl FrameGen {
             reproject * camera.view_proj,
         );
         let object_motion = motion.draw(device, encoder, &camera.depth);
-        gpu.flow
-            .dispatch(device, queue, encoder, &gpu.world, peak, reset);
+        if !self.metal_requested {
+            gpu.flow
+                .dispatch(device, queue, encoder, &gpu.world, peak, reset);
+        }
         gpu.interpolation.dispatch(
             device,
             queue,
@@ -382,27 +409,97 @@ impl FrameGen {
                 flow_vectors: gpu.flow.vectors(),
                 scene_change: gpu.flow.scene_change(),
             },
+            self.metal_requested,
         );
+        #[cfg(target_os = "macos")]
+        let mut metalfx_output = None;
         if let Some((depth, motion)) = gpu.interpolation.fixture_inputs() {
-            self.fixture.record(
-                device,
-                encoder,
-                gpu.world.texture(),
-                depth,
-                motion,
-                gpu.interpolation.output().texture(),
-                fixture::CameraMetadata {
-                    delta_time: self.interval.as_secs_f32(),
-                    near_plane: camera.near,
-                    far_plane: camera.far,
-                    field_of_view_degrees: camera.fov_y.to_degrees(),
-                },
-            );
+            #[cfg(target_os = "macos")]
+            if self.metal_requested {
+                if self
+                    .metalfx
+                    .as_ref()
+                    .is_none_or(|inputs| !inputs.matches(camera.render_size, gpu.size, gpu.format))
+                {
+                    self.metalfx = Some(metalfx::Inputs::new(
+                        device,
+                        camera.render_size,
+                        gpu.size,
+                        gpu.format,
+                    ));
+                }
+                let inputs = self.metalfx.as_mut().expect("created above");
+                inputs.prepare(device, encoder, motion, camera.render_size);
+                match inputs.generate(
+                    device,
+                    queue,
+                    encoder,
+                    gpu.world.texture(),
+                    depth,
+                    camera,
+                    self.interval.as_secs_f32(),
+                    reset,
+                ) {
+                    Ok(output) => {
+                        if output.is_some() {
+                            let (motion, midpoint) = inputs.fixture_outputs();
+                            self.fixture.record(
+                                device,
+                                encoder,
+                                gpu.world.texture(),
+                                depth,
+                                motion,
+                                midpoint,
+                                fixture::CameraMetadata {
+                                    delta_time: self.interval.as_secs_f32(),
+                                    near_plane: camera.near,
+                                    far_plane: camera.far,
+                                    field_of_view_degrees: camera.fov_y.to_degrees(),
+                                    motion_in_pixels: true,
+                                },
+                            );
+                        }
+                        metalfx_output = output;
+                    }
+                    Err(error) => {
+                        log::warn!("Sunrise MetalFX frame interpolation failed: {error}");
+                    }
+                }
+            }
+            if !self.metal_requested {
+                self.fixture.record(
+                    device,
+                    encoder,
+                    gpu.world.texture(),
+                    depth,
+                    motion,
+                    gpu.interpolation.output().texture(),
+                    fixture::CameraMetadata {
+                        delta_time: self.interval.as_secs_f32(),
+                        near_plane: camera.near,
+                        far_plane: camera.far,
+                        field_of_view_degrees: camera.fov_y.to_degrees(),
+                        motion_in_pixels: false,
+                    },
+                );
+            }
         }
         gpu.reset = false;
         if debug() == Some("motion") {
             post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
             return true;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(output) = metalfx_output {
+            post.finish_with(encoder, generated, &post.bind(device, &output), None);
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        if self.metal_requested {
+            // During MetalFX warm-up, or if the requested effect is unavailable,
+            // present only real frames instead of silently substituting FSR.
+            post.finish_with(encoder, generated, &gpu.world_group, None);
+            return false;
         }
         if reset {
             post.finish_with(encoder, generated, &gpu.world_group, None);
@@ -438,12 +535,13 @@ impl FrameGen {
         let Some(send) = self.presenter.as_ref().and_then(|p| p.send.as_ref()) else {
             return;
         };
-        let pair = if generated_only() {
+        let pair = if generated_only() && made {
             Pair {
                 first: None,
                 second: generated,
                 spare: Some(real),
                 interval: self.interval,
+                metalfx: self.metal_requested,
             }
         } else if made {
             Pair {
@@ -451,6 +549,7 @@ impl FrameGen {
                 second: real,
                 spare: None,
                 interval: self.interval,
+                metalfx: self.metal_requested,
             }
         } else {
             Pair {
@@ -458,6 +557,7 @@ impl FrameGen {
                 second: real,
                 spare: Some(generated),
                 interval: self.interval,
+                metalfx: false,
             }
         };
         let _ = send.send(pair);
@@ -498,8 +598,42 @@ impl super::Renderer {
         let world = self
             .frame_gen
             .world(&self.device, &self.world_post, &self.config, format);
-        let timing = self.own_timing.as_mut();
-        self.world_post.finish(&self.queue, encoder, &world, timing);
+        #[cfg(target_os = "macos")]
+        let spatial = self.world_post.prepare_spatial(encoder);
+        #[cfg(not(target_os = "macos"))]
+        let spatial = false;
+        if spatial {
+            #[cfg(target_os = "macos")]
+            {
+                // The scaler must own an otherwise-unused native encoder. Close
+                // mapped staging allocations before submitting the producer.
+                self.uploads.finish(encoder);
+                self.section_uploads.finish(encoder);
+                self.section_copy_bytes = 0;
+                let next = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Frame generation after MetalFX spatial scaling"),
+                    });
+                let producer = std::mem::replace(encoder, next);
+                self.queue.submit([producer.finish()]);
+                let mut scaler =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("MetalFX spatial scaling before frame generation"),
+                        });
+                let group = self
+                    .world_post
+                    .encode_spatial(&mut scaler)
+                    .expect("prepared spatial scaler");
+                self.queue.submit([scaler.finish()]);
+                self.world_post
+                    .finish_spatial(encoder, &world, group, self.own_timing.as_mut());
+            }
+        } else {
+            self.world_post
+                .finish(&self.queue, encoder, &world, self.own_timing.as_mut());
+        }
         let peak = self
             .hdr
             .as_ref()
@@ -516,6 +650,15 @@ impl super::Renderer {
                 (&generated_view, generated)
             }
         };
+        #[cfg(target_os = "macos")]
+        if self.frame_gen.metal_requested {
+            // MetalFX submits the current encoder before the ordinary end-of-frame
+            // submission. Every staging allocation referenced by it must be unmapped
+            // and registered for recall before that earlier submission.
+            self.uploads.finish(encoder);
+            self.section_uploads.finish(encoder);
+            self.section_copy_bytes = 0;
+        }
         let (device, queue) = (&self.device, &self.queue);
         let made = self.frame_gen.generate(
             device,
@@ -584,6 +727,7 @@ struct Pair {
     second: wgpu::Texture,
     spare: Option<wgpu::Texture>,
     interval: Duration,
+    metalfx: bool,
 }
 
 /// Whether the present thread may call `Window::pre_present_notify`.
@@ -632,9 +776,9 @@ impl Presenter {
         let thread = thread::Builder::new()
             .name("Frame generation present".into())
             .spawn(move || {
-                let show = |texture: &wgpu::Texture| {
+                let show = |texture: &wgpu::Texture, trace_metalfx: Option<bool>| -> bool {
                     if failed_here.load(Ordering::Relaxed) {
-                        return;
+                        return false;
                     }
                     // Anything but a frame (outdated, lost, occluded...): the renderer
                     // stops this thread and acquires itself, handling it as it does
@@ -650,7 +794,7 @@ impl Presenter {
                         }
                         _ => {
                             failed_here.store(true, Ordering::Relaxed);
-                            return;
+                            return false;
                         }
                     };
                     let mut encoder = device.create_command_encoder(&Default::default());
@@ -663,13 +807,24 @@ impl Presenter {
                     if notify_before_present(vsync) {
                         window.pre_present_notify();
                     }
+                    #[cfg(target_os = "macos")]
+                    if let Some(generated) = trace_metalfx {
+                        wgpu::hal::metal::trace_next_metalfx_present(generated);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = trace_metalfx;
                     queue.present(target);
                     shown_here.store(true, Ordering::Relaxed);
+                    true
                 };
+                let mut logged_metalfx_present = false;
                 while let Ok(pair) = receive.recv() {
                     if let Some(first) = pair.first {
                         let shown = Instant::now();
-                        show(&first);
+                        if show(&first, pair.metalfx.then_some(true)) && pair.metalfx && !logged_metalfx_present {
+                            log::info!("Sunrise MetalFX frame interpolation: generated frame submitted for presentation");
+                            logged_metalfx_present = true;
+                        }
                         let _ = give.send(first);
                         // ponytail: sleep pacing; a spin for the last half millisecond
                         // if it shows uneven on some systems.
@@ -678,7 +833,7 @@ impl Presenter {
                             thread::sleep(wait);
                         }
                     }
-                    show(&pair.second);
+                    show(&pair.second, pair.metalfx.then_some(pair.spare.is_some()));
                     let _ = give.send(pair.second);
                     if let Some(spare) = pair.spare {
                         let _ = give.send(spare);
@@ -722,6 +877,32 @@ mod tests {
             pos: pos.into(),
             ..bytemuck::Zeroable::zeroed()
         }
+    }
+
+    #[test]
+    fn camera_teleport_restarts_interpolation_history() {
+        let mut fg = FrameGen::new();
+        assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::ZERO).is_none());
+        assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::X).is_some());
+        assert!(
+            fg.camera_motion(Mat4::IDENTITY, DVec3::new(200.0, 0.0, 0.0))
+                .is_none()
+        );
+        assert!(
+            fg.camera_motion(Mat4::IDENTITY, DVec3::new(201.0, 0.0, 0.0))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn scene_reset_forgets_camera_and_hand_history() {
+        let mut fg = FrameGen::new();
+        fg.camera_motion(Mat4::IDENTITY, DVec3::ZERO);
+        fg.hand.push(vertex(Vec3::ZERO));
+        fg.reset_history();
+        assert!(fg.hand.is_empty());
+        assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::ZERO).is_none());
+        assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::X).is_some());
     }
 
     /// macOS must not hop to the main queue from the present thread. That hop is

@@ -3141,7 +3141,7 @@ pub(super) mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "requires macOS Metal 4 hardware"]
+    #[ignore]
     fn metal4_draws_what_the_integer_test_keeps() {
         let _gpu = crate::gfx::test_gpu::lock();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -3156,7 +3156,7 @@ pub(super) mod tests {
     /// Compile the actual Sunrise terrain entry points with packed texture arguments and ICB.
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "requires Metal 4 and both experimental ICB test environment variables"]
+    #[ignore]
     fn metal4_icb_compiles_real_terrain_pipelines() {
         assert_eq!(
             std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").as_deref(),

@@ -1,2 +1,8 @@
-# sunrise-mod-render's device tests: run manually on an Apple machine with a Metal GPU.
-sunrise-mod-render render::metal::tests::imports_a_metal_texture_into_the_matching_wgpu_device by-hand manual # verifies Metal-Rust texture import through the macOS Metal wgpu backend
+# Run manually on macOS with the required Metal device.
+sunrise-mod-render render::metal::tests::imports_a_metal_texture_into_the_matching_wgpu_device by-hand manual # requires a Metal GPU
+sunrise-mod-render render::metal::tests::creates_mtl4fx_spatial_scaler_on_the_wgpu_metal_device by-hand manual # requires Metal 4FX hardware
+sunrise-mod-render render::metal::tests::retains_a_wgpu_metal_texture_in_metal_rust by-hand manual # requires a Metal GPU
+sunrise-mod-render render::metal::tests::metal4_gpu_culls_and_draws_using_wgpu_resources by-hand manual # requires Metal 4 hardware
+sunrise-mod-render render::metal::tests::metal_terrain_culling_reports_interop_layouts by-hand manual # requires a Metal GPU
+sunrise-mod-render render::metal::tests::metal4_terrain_culling_runs_all_stages_in_one_submission by-hand manual # requires Metal 4 hardware
+sunrise-mod-render render::metal::tests::metal4_mesh_shader_culls_wgpu_resources_through_metal_rust by-hand manual # requires Metal 4 mesh shaders

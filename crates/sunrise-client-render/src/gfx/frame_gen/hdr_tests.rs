@@ -90,6 +90,7 @@ struct Run {
     fg: FrameGen,
     camera: Camera,
     config: wgpu::SurfaceConfiguration,
+    format: wgpu::TextureFormat,
 }
 
 impl Run {
@@ -126,6 +127,10 @@ impl Run {
         });
         queue.submit([encoder.finish()]);
         let mut fg = FrameGen::new();
+        #[cfg(target_os = "macos")]
+        {
+            fg.metal_requested = super::metalfx::requested();
+        }
         let atlas = of::upload(&device, &queue, [1, 1], &[0; 4]);
         fg.track_entities(&device, &atlas, &[], &[], glam::DVec3::ZERO);
         Some(Self {
@@ -155,6 +160,7 @@ impl Run {
             },
             device,
             queue,
+            format: FLOAT,
         })
     }
 
@@ -162,7 +168,7 @@ impl Run {
     /// world onto `made`. Whether there is a made frame.
     fn frame(&mut self, pixels: &[[f32; 4]], made: &wgpu::TextureView) -> bool {
         let (device, queue) = (&self.device, &self.queue);
-        let world = self.fg.world(device, &self.post, &self.config, FLOAT);
+        let world = self.fg.world(device, &self.post, &self.config, self.format);
         let mut encoder = device.create_command_encoder(&Default::default());
         let source = upload(device, queue, pixels);
         self.post
@@ -174,12 +180,218 @@ impl Run {
             &self.post,
             made,
             &self.camera,
-            Some(PEAK),
+            (self.format == FLOAT).then_some(PEAK),
         );
         queue.submit([encoder.finish()]);
+        if let Some(readback) = self.fg.fixture_after_submit(device.clone()) {
+            readback();
+        }
         self.camera.reproject = Some(Mat4::IDENTITY);
         made
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_unavailable_returns_to_real_frames() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    assert!(super::metalfx::requested());
+    let Some(mut run) = Run::new() else { return };
+    let output = texture(&run.device, run.format);
+    let view = output.create_view(&Default::default());
+    let pixels = light([0, 0]);
+    for _ in 0..4 {
+        run.frame(&pixels, &view);
+    }
+    run.fg.metalfx.as_mut().unwrap().disable_for_test();
+    assert!(!run.frame(&pixels, &view));
+    let actual = of::read(&run.device, &run.queue, &output, 8);
+    assert!(
+        actual.iter().any(|byte| *byte != 0),
+        "fallback frame is blank"
+    );
+    assert!(!run.frame(&pixels, &view));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_fixture_records_pixel_motion_and_generated_frames() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    assert!(super::metalfx::requested());
+    let Some(mut run) = Run::new() else { return };
+    let directory = tempfile::tempdir().unwrap();
+    run.fg.fixture = super::fixture::Capture::in_directory(directory.path().to_owned());
+    let output = texture(&run.device, run.format);
+    let view = output.create_view(&Default::default());
+    for x in 0..5 {
+        run.frame(&light([x, 0]), &view);
+    }
+    let manifest = std::fs::read_to_string(directory.path().join("frame-01.toml")).unwrap();
+    assert!(manifest.contains("previous_minus_current in render pixels"));
+    assert!(manifest.contains("motion_format = \"Rg16Float\""));
+    assert!(manifest.contains("sunrise-midpoint_format = \"Rgba16Float\""));
+    assert!(
+        directory
+            .path()
+            .join("frame-01-sunrise-midpoint.raw")
+            .is_file()
+    );
+    assert!(directory.path().join("COMPLETE").is_file());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    assert!(
+        super::metalfx::requested(),
+        "set SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1"
+    );
+    let Some(mut run) = Run::new() else {
+        return;
+    };
+    run.format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    run.post = Post::new(&run.device, run.format);
+    let output = texture(&run.device, run.format);
+    let view = output.create_view(&Default::default());
+    let still = light([0, 0]);
+    for _ in 0..3 {
+        run.frame(&still, &view);
+    }
+    assert!(run.frame(&light([4, 0]), &view));
+    assert!(
+        run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0),
+        "MetalFX did not generate an SDR frame"
+    );
+    let pixels = of::read(&run.device, &run.queue, &output, 4);
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|p| p[0] > 32 || p[1] > 32 || p[2] > 32),
+        "SDR output was blank"
+    );
+    let reference = |shift| {
+        let target = texture(&run.device, run.format);
+        let view = target.create_view(&Default::default());
+        let source = upload(&run.device, &run.queue, &light([shift, 0]));
+        let mut encoder = run.device.create_command_encoder(&Default::default());
+        run.post.finish_with(
+            &mut encoder,
+            &view,
+            &run.post.bind(&run.device, &source),
+            None,
+        );
+        run.queue.submit([encoder.finish()]);
+        of::read(&run.device, &run.queue, &target, 4)
+    };
+    let truth = reference(2);
+    let before = reference(0);
+    let after = reference(4);
+    let error = |image: &[u8]| -> u64 {
+        image
+            .chunks_exact(4)
+            .zip(truth.chunks_exact(4))
+            .enumerate()
+            .filter(|(i, _)| {
+                let x = i % SIZE[0] as usize;
+                let y = i / SIZE[0] as usize;
+                (32..SIZE[0] as usize - 32).contains(&x) && (32..SIZE[1] as usize - 32).contains(&y)
+            })
+            .map(|(_, (a, b))| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
+            .sum()
+    };
+    let (generated_error, before_error, after_error) =
+        (error(&pixels), error(&before), error(&after));
+    assert!(
+        generated_error < before_error.min(after_error),
+        "SDR midpoint error {generated_error}, endpoints {before_error}/{after_error}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut run) = Run::new() else {
+        panic!("Metal device required")
+    };
+    assert!(run.post.supports_spatial_scaling());
+    run.fg.metal_requested = true;
+    run.post.upscale = 2.0;
+    run.post.set_spatial_scaling(true);
+    let made = texture(&run.device, FLOAT);
+    let made_view = made.create_view(&Default::default());
+    for i in 0..4 {
+        let (scene, depth) = run
+            .post
+            .prepare(&run.device, SIZE, true)
+            .expect("spatial scene targets");
+        run.camera.depth = depth.clone();
+        run.camera.render_size = [SIZE[0] / 2, SIZE[1] / 2];
+        let world = run.fg.world(&run.device, &run.post, &run.config, FLOAT);
+        let source = upload(&run.device, &run.queue, &light([i, 0]));
+        let mut producer = run.device.create_command_encoder(&Default::default());
+        run.post.finish_with(
+            &mut producer,
+            &scene,
+            &run.post.bind(&run.device, &source),
+            None,
+        );
+        drop(producer.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.01),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        assert!(run.post.prepare_spatial(&mut producer));
+        run.queue.submit([producer.finish()]);
+        let mut scaler = run.device.create_command_encoder(&Default::default());
+        let group = run
+            .post
+            .encode_spatial(&mut scaler)
+            .expect("spatial scaler encoding");
+        run.queue.submit([scaler.finish()]);
+        let mut continuation = run.device.create_command_encoder(&Default::default());
+        run.post
+            .finish_spatial(&mut continuation, &world, group, None);
+        let generated = run.fg.generate(
+            &run.device,
+            &run.queue,
+            &mut continuation,
+            &run.post,
+            &made_view,
+            &run.camera,
+            Some(PEAK),
+        );
+        run.queue.submit([continuation.finish()]);
+        run.camera.reproject = Some(Mat4::IDENTITY);
+        if i == 3 {
+            assert!(
+                generated,
+                "MetalFX interpolation did not become ready after spatial scaling"
+            );
+        }
+    }
+    assert!(run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0));
+    let pixels = read_float(&run.device, &run.queue, &made);
+    assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+    assert!(
+        pixels
+            .iter()
+            .any(|p| p[0] > 0.1 || p[1] > 0.1 || p[2] > 0.1),
+        "combined output is blank"
+    );
 }
 
 /// A highlight at 8 times paper white among primaries, moving 4 pixels: the made frame has
@@ -201,6 +413,13 @@ fn a_made_frame_of_the_float_frame_keeps_its_light_and_lands_halfway() {
     }
     let moved = light([4, 0]);
     assert!(run.frame(&moved, &made_view));
+    #[cfg(target_os = "macos")]
+    if super::metalfx::requested() {
+        assert!(
+            run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0),
+            "MetalFX path did not generate a frame"
+        );
+    }
     let got = read_float(&run.device, &run.queue, &made);
     assert!(
         got.iter().flatten().all(|v| v.is_finite() && *v >= 0.0),
@@ -304,5 +523,80 @@ fn hdr_output_shows_a_made_frame_as_the_real_one() {
         most <= Some(1) && off * 100 <= real.len(),
         "{off} of {} channels differ, by {most:?} PQ codes at most",
         real.len()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut run) = Run::new() else {
+        panic!("Metal GPU required")
+    };
+    run.fg.metal_requested = true;
+    let mut hdr = hdr::Hdr::new(&run.device, &run.queue, FLOAT, hdr::Output::Pq, true);
+    hdr.paper_white = 203.0;
+    hdr.peak = 1000.0;
+    let tone = |run: &Run, hdr: &mut hdr::Hdr, source: Option<&[[f32; 4]]>| {
+        let frame = hdr.frame(&run.device, SIZE);
+        let view = frame.create_view(&Default::default());
+        let mut encoder = run.device.create_command_encoder(&Default::default());
+        if let Some(pixels) = source {
+            let image = upload(&run.device, &run.queue, pixels);
+            run.post.finish_with(
+                &mut encoder,
+                &view,
+                &run.post.bind(&run.device, &image),
+                None,
+            );
+        }
+        hdr.begin(&run.queue, true);
+        hdr.tonemap(&mut encoder, None);
+        hdr.keep_world(&mut encoder, None);
+        hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
+        let target = texture(&run.device, hdr::Output::Pq.format());
+        hdr.present(&run.queue, &mut encoder, &target, true, None);
+        run.queue.submit([encoder.finish()]);
+        of::read(&run.device, &run.queue, &target, 4)
+    };
+    let still = light([0, 0]);
+    let moved = light([4, 0]);
+    let before = tone(&run, &mut hdr, Some(&still));
+    let truth = tone(&run, &mut hdr, Some(&light([2, 0])));
+    let after = tone(&run, &mut hdr, Some(&moved));
+    let view = hdr
+        .frame(&run.device, SIZE)
+        .create_view(&Default::default());
+    for _ in 0..20 {
+        run.frame(&still, &view);
+    }
+    assert!(run.frame(&moved, &view));
+    assert!(run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0));
+    let generated = tone(&run, &mut hdr, None);
+    let error = |bytes: &[u8]| -> u64 {
+        bytes
+            .chunks_exact(4)
+            .zip(truth.chunks_exact(4))
+            .enumerate()
+            .filter(|(i, _)| {
+                let x = i % SIZE[0] as usize;
+                let y = i / SIZE[0] as usize;
+                (32..SIZE[0] as usize - 32).contains(&x) && (32..SIZE[1] as usize - 32).contains(&y)
+            })
+            .map(|(_, (a, b))| {
+                let a = u32::from_le_bytes(a.try_into().unwrap());
+                let b = u32::from_le_bytes(b.try_into().unwrap());
+                [0, 10, 20]
+                    .into_iter()
+                    .map(|s| u64::from(((a >> s) & 1023).abs_diff((b >> s) & 1023)))
+                    .sum::<u64>()
+            })
+            .sum()
+    };
+    let (mid, first, last) = (error(&generated), error(&before), error(&after));
+    assert!(
+        mid < first.min(last),
+        "PQ midpoint error {mid}, endpoints {first}/{last}"
     );
 }

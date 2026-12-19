@@ -2611,6 +2611,7 @@ impl Renderer {
             layout: crate::chunk::ColumnLayout::VANILLA,
             world_post,
             frame_gen: frame_gen::FrameGen::new(),
+            metalfx_frame_generation_support: std::sync::OnceLock::new(),
             entity_atlas: atlas_view.clone(),
             hdr: None,
             hdr_lighting_setting: true,

@@ -8,8 +8,10 @@ use metal_rust_ffi::{
 };
 use std::cell::Cell;
 
+pub mod interpolation;
 pub mod metal4_culling;
 pub mod metal4_terrain;
+pub mod motion_conversion;
 
 /// A MetalFX spatial scaler bound to one wgpu Metal device and a pair of textures.
 pub struct SpatialScaler {
@@ -90,12 +92,16 @@ impl SpatialScaler {
 
         // SAFETY: the HAL guards borrow the live wgpu textures; Metal-Rust retains those exact
         // MTLTexture objects. They remain owned by `input` and `output` for this scaler's life.
-        let input_hal = unsafe { input.as_hal::<wgpu::hal::api::Metal>() }
-            .ok_or_else(|| "MetalFX input texture is not backed by Metal".to_owned())?;
-        let output_hal = unsafe { output.as_hal::<wgpu::hal::api::Metal>() }
-            .ok_or_else(|| "MetalFX output texture is not backed by Metal".to_owned())?;
-        let input_texture = unsafe { Texture::from_mtl_texture(input_hal.raw_handle()) };
-        let output_texture = unsafe { Texture::from_mtl_texture(output_hal.raw_handle()) };
+        let input_texture = {
+            let input_hal = unsafe { input.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or_else(|| "MetalFX input texture is not backed by Metal".to_owned())?;
+            unsafe { Texture::from_mtl_texture(input_hal.raw_handle()) }
+        };
+        let output_texture = {
+            let output_hal = unsafe { output.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or_else(|| "MetalFX output texture is not backed by Metal".to_owned())?;
+            unsafe { Texture::from_mtl_texture(output_hal.raw_handle()) }
+        };
         let scaler = descriptor
             .new_scaler(&metal_device)
             .map_err(|error| error.message)?;
@@ -168,4 +174,35 @@ fn metal_format(format: wgpu::TextureFormat) -> Option<PixelFormat> {
         wgpu::TextureFormat::Rgba16Float => PixelFormat::RGBA16_FLOAT,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod spatial_interop_tests {
+    use super::SpatialScaler;
+
+    #[test]
+    #[ignore]
+    fn creates_scaler_without_recursive_texture_locks() {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let input = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        assert!(SpatialScaler::supports(&device, input.format()));
+        SpatialScaler::new(&device, &input, [128, 128]).expect("spatial scaler creation");
+    }
 }

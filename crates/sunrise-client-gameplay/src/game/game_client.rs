@@ -5832,6 +5832,7 @@ impl crate::game::ClientGame<'_> {
                 });
                 renderer.stage_prepared_draws(&prepared_draws);
                 self.client.render_snapshot.set(Some(RenderSnapshot {
+                    metalfx_frame_generation: renderer.metalfx_frame_generation_supported(),
                     gui_frame,
                     framebuffer: [renderer.config.width, renderer.config.height],
                     prepared_generation: renderer.prepared_generation(),

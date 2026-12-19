@@ -40,6 +40,7 @@
   "sunrise_video_plus.frame_generation": "Frame Generation",
   "sunrise_video_plus.frame_generation.off": "Off",
   "sunrise_video_plus.frame_generation.fsr31": "FSR 3.1",
+  "sunrise_video_plus.frame_generation.metalfx": "MetalFX (experimental)",
   "sunrise_video_plus.chunk_updates": "Chunk Updates / Frame",
   "sunrise_video_plus.upload_budget": "Upload Budget (KiB)",
   "sunrise_video_plus.workers": "Chunk Workers",

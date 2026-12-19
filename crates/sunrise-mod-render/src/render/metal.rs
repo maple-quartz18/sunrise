@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a macOS Metal adapter; run with --ignored --nocapture"]
+    #[ignore]
     fn imports_a_metal_texture_into_the_matching_wgpu_device() {
         let metal_device = MetalDevice::system_default().expect("Metal system device");
         let metal_descriptor = TextureDescriptor::new_2d(
@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires macOS 26+ Metal 4FX hardware; run with --ignored --nocapture"]
+    #[ignore]
     fn creates_mtl4fx_spatial_scaler_on_the_wgpu_metal_device() {
         let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         instance_descriptor.backends = wgpu::Backends::METAL;
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a macOS Metal adapter; run with --ignored --nocapture"]
+    #[ignore]
     fn retains_a_wgpu_metal_texture_in_metal_rust() {
         let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         instance_descriptor.backends = wgpu::Backends::METAL;
@@ -488,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires macOS Metal 4 hardware; run with --ignored --nocapture"]
+    #[ignore]
     fn metal4_gpu_culls_and_draws_using_wgpu_resources() {
         use metal_rust::metal::{
             IndexType, Region, ResidencyAllocation, ResidencySetDescriptor, Size, Stages,
@@ -2080,7 +2080,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a macOS Metal adapter"]
+    #[ignore]
     fn metal_terrain_culling_reports_interop_layouts() {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
@@ -2289,7 +2289,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires macOS Metal 4 hardware"]
+    #[ignore]
     fn metal4_terrain_culling_runs_all_stages_in_one_submission() {
         use metal_rust::metal::{
             IndexType, Region, ResidencyAllocation, ResidencySetDescriptor, Size, Stages,
@@ -2604,7 +2604,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires macOS Metal 4 mesh-shader hardware; run with --ignored --nocapture"]
+    #[ignore]
     fn metal4_mesh_shader_culls_wgpu_resources_through_metal_rust() {
         use metal_rust::metal::{
             GPUFamily, Region, ResidencyAllocation, ResidencySetDescriptor, Size, Stages,

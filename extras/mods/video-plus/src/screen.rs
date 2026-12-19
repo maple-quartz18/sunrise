@@ -320,7 +320,7 @@ fn build_tab_entries(
 ) -> Vec<ContainerListEntry> {
     match tab {
         Tab::General => build_general(state, r, v),
-        Tab::Quality => build_quality(state, r),
+        Tab::Quality => build_quality(state, r, caps),
         Tab::Performance => build_performance(state, r, caps),
         Tab::Advanced => build_advanced(state, r, caps),
         Tab::Hdr => build_hdr(state, r, caps),
@@ -394,9 +394,21 @@ fn toggle_btn(
     ))
 }
 
+fn next_frame_generation(
+    current: FrameGenerationMode,
+    metalfx_supported: bool,
+) -> FrameGenerationMode {
+    match current {
+        FrameGenerationMode::Off => FrameGenerationMode::Fsr31,
+        FrameGenerationMode::Fsr31 if metalfx_supported => FrameGenerationMode::MetalFx,
+        FrameGenerationMode::Fsr31 | FrameGenerationMode::MetalFx => FrameGenerationMode::Off,
+    }
+}
+
 fn build_quality(
     state: &Arc<Mutex<ScreenState>>,
     r: mod_api::RenderControlsState,
+    caps: mod_api::RenderControlCapabilities,
 ) -> Vec<ContainerListEntry> {
     let mut controls: Vec<Box<dyn ScreenWidget>> = Vec::new();
 
@@ -660,6 +672,7 @@ fn build_quality(
     let fg_key = match r.frame_generation {
         FrameGenerationMode::Off => "sunrise_video_plus.frame_generation.off",
         FrameGenerationMode::Fsr31 => "sunrise_video_plus.frame_generation.fsr31",
+        FrameGenerationMode::MetalFx => "sunrise_video_plus.frame_generation.metalfx",
     };
     let st = Arc::clone(state);
     controls.push(Box::new(OptionRowButton::new(
@@ -667,10 +680,10 @@ fn build_quality(
         option_label("sunrise_video_plus.frame_generation", tr(fg_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.frame_generation = Some(match r.frame_generation {
-                FrameGenerationMode::Off => FrameGenerationMode::Fsr31,
-                FrameGenerationMode::Fsr31 => FrameGenerationMode::Off,
-            });
+            c.frame_generation = Some(next_frame_generation(
+                r.frame_generation,
+                caps.metalfx_frame_generation,
+            ));
             host.apply_render_controls(&c);
             rebuild_in_place(host, &st);
         },
@@ -1263,4 +1276,29 @@ fn build_hdr(
     ));
 
     pair_entries(controls)
+}
+
+#[cfg(test)]
+mod frame_generation_tests {
+    use super::*;
+
+    #[test]
+    fn metalfx_is_offered_only_on_supported_devices() {
+        assert_eq!(
+            next_frame_generation(FrameGenerationMode::Off, false),
+            FrameGenerationMode::Fsr31
+        );
+        assert_eq!(
+            next_frame_generation(FrameGenerationMode::Fsr31, false),
+            FrameGenerationMode::Off
+        );
+        assert_eq!(
+            next_frame_generation(FrameGenerationMode::Fsr31, true),
+            FrameGenerationMode::MetalFx
+        );
+        assert_eq!(
+            next_frame_generation(FrameGenerationMode::MetalFx, false),
+            FrameGenerationMode::Off
+        );
+    }
 }

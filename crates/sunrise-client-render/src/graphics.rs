@@ -325,19 +325,27 @@ pub enum FrameGeneration {
     Off,
     /// AMD FidelityFX Super Resolution 3.1's frame interpolation, ported to WGSL.
     Fsr31,
+    /// Apple MetalFX frame interpolation.
+    MetalFx,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Fsr31];
+    pub const ALL: [FrameGeneration; 3] = [
+        FrameGeneration::Off,
+        FrameGeneration::Fsr31,
+        FrameGeneration::MetalFx,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
             FrameGeneration::Fsr31 => "fsr3.1",
+            FrameGeneration::MetalFx => "metalfx",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
             FrameGeneration::Fsr31 => "FSR 3.1",
+            FrameGeneration::MetalFx => "MetalFX",
         }
     }
     fn parse(s: &str) -> Self {
@@ -1540,6 +1548,17 @@ mod tests {
             .into(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);
+        for mode in FrameGeneration::ALL {
+            let settings = Graphics {
+                frame_generation: mode,
+                ..Graphics::default()
+            };
+            let restored = Graphics::parse(&settings.serialize());
+            assert_eq!(
+                restored.frame_generation, mode,
+                "frame generation setting must survive restart"
+            );
+        }
         // A legacy marker's hold, which names no driver, round-trips too; none writes no line.
         for failed in [Some(String::new()), None] {
             let graphics = Graphics {

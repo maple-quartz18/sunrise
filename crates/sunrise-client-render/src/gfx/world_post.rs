@@ -903,6 +903,65 @@ fn halton(mut i: u32, base: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn metalfx_spatial_three_stage_submission() {
+        use super::*;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = test_device() else {
+            panic!("Metal GPU required")
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
+        assert!(post.supports_spatial_scaling());
+        post.upscale = 2.0;
+        post.set_spatial_scaling(true);
+        let (source, _) = post
+            .prepare(&device, [128, 128], true)
+            .expect("spatial targets");
+        assert_eq!(
+            (source.texture().width(), source.texture().height()),
+            (64, 64)
+        );
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 128,
+                height: 128,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let output_view = output.create_view(&Default::default());
+        let mut before = device.create_command_encoder(&Default::default());
+        drop(before.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &source,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        assert!(post.prepare_spatial(&mut before));
+        queue.submit([before.finish()]);
+        let mut scaler = device.create_command_encoder(&Default::default());
+        let group = post.encode_spatial(&mut scaler).expect("spatial encoding");
+        queue.submit([scaler.finish()]);
+        let mut after = device.create_command_encoder(&Default::default());
+        post.finish_spatial(&mut after, &output_view, group, None);
+        queue.submit([after.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
     use super::*;
 
     #[test]

@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Metal 4 hardware and a shared event"]
+    #[ignore]
     fn wgpu_signal_releases_metal4_queue_without_cpu_producer_wait() {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::METAL;
@@ -760,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Metal 4 hardware"]
+    #[ignore]
     fn exact_submission_fence_survives_concurrent_wgpu_submissions() {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::METAL;
@@ -848,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Metal 4 hardware"]
+    #[ignore]
     fn imported_wgpu_buffers_and_pipeline_execute_on_metal4() {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::METAL;
@@ -921,7 +921,7 @@ mod tests {
         assert_eq!(rx.recv().unwrap(), 42_u32.to_ne_bytes());
     }
     #[test]
-    #[ignore = "requires Metal 4 hardware"]
+    #[ignore]
     fn executes_real_terrain_culling_with_wgpu_buffers() {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::METAL;

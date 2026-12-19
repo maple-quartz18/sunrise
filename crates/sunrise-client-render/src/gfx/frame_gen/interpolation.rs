@@ -376,6 +376,7 @@ impl Interpolation {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         inputs: &Inputs,
+        prepare_only: bool,
     ) {
         let color = inputs.color.texture();
         let mut reset = inputs.reset;
@@ -474,6 +475,20 @@ impl Interpolation {
                 (9, whole(&r.rec_prev_depth)),
             ],
         );
+        if prepare_only {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("MetalFX depth and motion preparation"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&p.prepare);
+            pass.set_bind_group(0, &prepare, &[]);
+            pass.dispatch_workgroups(
+                inputs.render_size[0].div_ceil(8),
+                inputs.render_size[1].div_ceil(8),
+                1,
+            );
+            return;
+        }
         let setup = groups(
             &p.setup,
             &[
@@ -805,6 +820,7 @@ mod tests {
                     flow_vectors: flow.vectors(),
                     scene_change: flow.scene_change(),
                 },
+                false,
             );
             queue.submit([encoder.finish()]);
         }
