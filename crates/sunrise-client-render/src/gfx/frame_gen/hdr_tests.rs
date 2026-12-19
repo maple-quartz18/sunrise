@@ -744,6 +744,87 @@ fn hdr_output_shows_a_made_frame_as_the_real_one() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore]
+fn metalfx_worker_hands_frames_to_presenter_after_submission() {
+    use std::sync::{Arc, atomic::AtomicBool, mpsc};
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut run) = Run::new() else {
+        panic!("Metal GPU required")
+    };
+    run.fg.metal_requested = true;
+    let pixels = light([0, 0]);
+    let generated = texture(&run.device, FLOAT);
+    let generated_view = generated.create_view(&Default::default());
+    for _ in 0..3 {
+        run.frame(&pixels, &generated_view);
+    }
+
+    let world = run.fg.world(&run.device, &run.post, &run.config, FLOAT);
+    let source = upload(&run.device, &run.queue, &pixels);
+    let mut encoder = run.device.create_command_encoder(&Default::default());
+    run.post.finish_with(
+        &mut encoder,
+        &world,
+        &run.post.bind(&run.device, &source),
+        None,
+    );
+    run.camera.frame_time = std::time::Instant::now();
+    assert!(run.fg.generate(
+        &run.device,
+        &run.queue,
+        &mut encoder,
+        &run.post,
+        &generated_view,
+        &run.camera,
+        Some(PEAK),
+        None
+    ));
+    let completion = run
+        .fg
+        .take_metalfx_completion()
+        .expect("MetalFX completion");
+    let (send, receive) = mpsc::sync_channel(1);
+    let (_give, free) = mpsc::channel();
+    run.fg.presenter = Some(super::Presenter {
+        config: run.config.clone(),
+        send: Some(send),
+        free,
+        failed: Arc::new(AtomicBool::new(false)),
+        shown: Arc::new(AtomicBool::new(false)),
+        thread: None,
+    });
+    let real = texture(&run.device, FLOAT);
+    let handoff = run
+        .fg
+        .prepare_present(real.clone(), generated.clone(), true)
+        .unwrap();
+    assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let submitter = crate::gfx::submit::Queue::new(run.queue.clone(), true);
+    submitter
+        .submit_later(crate::gfx::submit::Job {
+            prior: Vec::new(),
+            encoder,
+            metalfx_wait: Some(completion),
+            surface: None,
+            after: Some(handoff),
+            lost: None,
+        })
+        .unwrap_or_else(|_| panic!("MetalFX submit thread unavailable"));
+    assert!(submitter.landed().is_some());
+    let pair = receive.recv().unwrap();
+    if super::generated_only() {
+        assert!(pair.first.is_none());
+        assert_eq!(pair.second, generated);
+        assert_eq!(pair.spare, Some(real));
+    } else {
+        assert_eq!(pair.first, Some(generated));
+        assert_eq!(pair.second, real);
+        assert!(pair.spare.is_none());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
 fn metalfx_interpolates_a_separately_tonemapped_hdr_world() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some(mut run) = Run::new() else {

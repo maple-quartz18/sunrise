@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 /// Whether frames go to the submit thread, unless `SUNRISE_SUBMIT_THREAD` says (`0` off, `1` on):
 /// on Linux, where it was measured faster (+32% FPS in a CPU-bound view on Vulkan, #5779). On
-/// macOS's Metal it stalled: offscreen at render distance 12, a tenth to a half of the frame rate
-/// with 20-180 ms p99 frames, against the same binary without it. Windows is not measured yet.
+/// macOS's ordinary Metal path stalled: offscreen at render distance 12, a tenth to a half of
+/// the frame rate with 20-180 ms p99 frames, against the same binary without it. MetalFX frame
+/// generation has a separate policy in [`wanted_for_metalfx`]. Windows is not measured yet.
 pub fn wanted() -> bool {
     match std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() {
         Ok("0") => false,

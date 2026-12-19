@@ -86,6 +86,12 @@ output rather than the FSR output.
   color, depth and motion inputs also checks that output differs from both endpoints
   in moving regions. The recorded scene has no independently rendered midpoint, so
   that replay alone is not proof of the motion's exact intermediate position.
+- Event-gated scaling was submitted from a worker while its Metal 4 producer was
+  held behind a shared event and another thread submitted unrelated wgpu work;
+  the consumer did not finish early and its pixels were correct after release.
+  Another test verifies the submit worker hands the expected frame pair to a test
+  presentation channel after submission. Neither test establishes actual window
+  presentation timing for the new threaded path.
 - Half-resolution motion tests cover horizontal and vertical movement. In the tested
   pattern, the current input-pixel scale matched the midpoint scanline; an additional
   factor of two displaced it. These results do not cover every scene or device.

@@ -315,12 +315,6 @@ mod tests {
                 completions.push(unsafe { scaler.scale_async(&device, index.clone()) }.unwrap());
             }
             assert_eq!(scaler.slots.borrow().len(), 3);
-            scaler
-                .device
-                .new_mtl4_command_queue()
-                .unwrap()
-                .signal_event(&gate.as_event(), 1)
-                .unwrap();
             let completion = completions.pop().unwrap();
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -351,6 +345,41 @@ mod tests {
             .join()
             .unwrap()
             .unwrap();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            queue.on_submitted_work_done(move || {
+                let _ = done_tx.send(());
+            });
+            // Submit unrelated wgpu work from another thread while the native
+            // producer remains blocked. Neither submission may release the
+            // consumer's private event gate before the Metal 4 signal.
+            let unrelated_device = device.clone();
+            let unrelated_queue = queue.clone();
+            std::thread::spawn(move || {
+                let scratch = unrelated_device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("concurrent submission"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = unrelated_device.create_command_encoder(&Default::default());
+                encoder.clear_buffer(&scratch, 0, None);
+                unrelated_queue.submit([encoder.finish()]);
+            })
+            .join()
+            .unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(20);
+            while std::time::Instant::now() < until {
+                device.poll(wgpu::PollType::Poll).unwrap();
+                std::thread::yield_now();
+            }
+            let premature = done_rx.try_recv().is_ok();
+            scaler
+                .device
+                .new_mtl4_command_queue()
+                .unwrap()
+                .signal_event(&gate.as_event(), 1)
+                .unwrap();
+            assert!(!premature, "consumer finished before its Metal 4 producer");
             let (tx, rx) = std::sync::mpsc::channel();
             buffer
                 .slice(..)

@@ -593,7 +593,7 @@ impl Queue {
     /// cross-CB GPU concurrency, see [`Self::enable_strict_event_sync`]
     /// for strict gating. With strict mode enabled, the wait is chained
     /// through an internal relay event that gates every user command
-    /// buffer encoded since the previous submit.
+    /// buffer in the corresponding submit.
     ///
     /// Staging is queue-wide, not per-thread or per-submit: any
     /// `add_wait_event` call is consumed by whichever
@@ -722,15 +722,11 @@ type PendingEvents = Mutex<Vec<(Retained<ProtocolObject<dyn MTLSharedEvent>>, u6
 /// Internal relay used by [`Queue::enable_strict_event_sync`] to chain
 /// staged waits across all CBs in a submit.
 ///
-/// `begin_encoding` reads `next_release_value` and pre-encodes
-/// `encodeWaitForEvent(event, expected)` at the start of each CB.
-/// `submit` claims the value via `fetch_add`, encodes the foreign
-/// waits + `encodeSignalEvent(event, claimed)` on a wait CB, and
-/// commits it. `commit_lock` serializes the claim+commit pair so
-/// concurrent submits land their signals in monotonic *commit* order
-/// on the CPU. GPU-side execution of the resulting wait CBs may still
-/// reorder under concurrency; see the comment in `submit` for why
-/// that's harmless.
+/// Each encoded command buffer instead receives its own private gate. A
+/// submit's wait buffer waits for the previous relay value and any staged
+/// external events, then signals its command buffers' gates and the next
+/// relay value. `commit_lock` serializes relay value assignment and commit;
+/// the GPU-side relay wait also preserves the order of those wait buffers.
 #[derive(Debug)]
 struct Relay {
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
@@ -890,8 +886,8 @@ impl crate::Queue for Queue {
             // committed before the user CBs.
             //
             // When strict event sync is enabled, this CB also signals
-            // the relay event to release every user CB encoded since
-            // the previous submit (see `Queue::enable_strict_event_sync`).
+            // each submitted command buffer's private gate after the foreign
+            // waits (see `Queue::enable_strict_event_sync`).
             // The `commit_lock` is held across `fetch_add` + `commit` so
             // concurrent submits land their relay signals in monotonic
             // *commit* order on the CPU side; otherwise a later-claimed
