@@ -332,6 +332,45 @@ fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore]
+fn metalfx_hdr_debug_shows_the_generated_texture() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    assert_eq!(
+        super::debug(),
+        Some("generated"),
+        "set SUNRISE_FRAMEGEN_DEBUG=generated"
+    );
+    let mut run = Run::new().expect("Metal device required");
+    run.fg.metal_requested = true;
+    let generated = texture(&run.device, FLOAT);
+    let generated_view = generated.create_view(&Default::default());
+    let still = light([0, 0]);
+    for _ in 0..3 {
+        run.frame(&still, &generated_view);
+    }
+    assert!(run.frame(&light([4, 0]), &generated_view));
+
+    let displayed = texture(&run.device, FLOAT);
+    let displayed_view = displayed.create_view(&Default::default());
+    let mut encoder = run.device.create_command_encoder(&Default::default());
+    run.fg
+        .show_world(&mut encoder, &run.post, &displayed_view, true);
+    run.queue.submit([encoder.finish()]);
+    let expected = read_float(&run.device, &run.queue, &generated);
+    let actual = read_float(&run.device, &run.queue, &displayed);
+    assert!(
+        expected
+            .iter()
+            .any(|pixel| pixel[0] > 0.1 || pixel[1] > 0.1 || pixel[2] > 0.1)
+    );
+    assert_eq!(
+        actual, expected,
+        "HDR debug view must reproduce the MetalFX-generated frame"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
 fn switching_backends_allocates_only_the_needed_fsr_resources() {
     let _gpu = crate::gfx::test_gpu::lock();
     let mut run = Run::new().expect("Metal device required");

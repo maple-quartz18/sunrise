@@ -104,6 +104,8 @@ struct Gpu {
     world: wgpu::TextureView,
     world_group: wgpu::BindGroup,
     output_group: wgpu::BindGroup,
+    /// The actual source used by the generated-frame debug view this frame.
+    debug_group: Option<wgpu::BindGroup>,
     /// The next interpolation has no previous frame.
     reset: bool,
 }
@@ -341,6 +343,7 @@ impl FrameGen {
                 flow: None,
                 world_group: post.bind(device, &world),
                 output_group: post.bind(device, interpolation.output()),
+                debug_group: None,
                 interpolation,
                 world,
                 reset: true,
@@ -360,7 +363,7 @@ impl FrameGen {
     ) {
         let gpu = self.gpu.as_ref().expect("world() ran this frame");
         let group = if made {
-            &gpu.output_group
+            gpu.debug_group.as_ref().unwrap_or(&gpu.output_group)
         } else {
             &gpu.world_group
         };
@@ -382,6 +385,7 @@ impl FrameGen {
         peak: Option<f32>,
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
+        gpu.debug_group = None;
         let reset = gpu.reset
             || camera.reproject.is_none()
             || (!self.metal_requested && gpu.flow.is_none());
@@ -503,12 +507,18 @@ impl FrameGen {
         }
         gpu.reset = false;
         if debug() == Some("motion") {
-            post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
+            let group = post.bind(device, &object_motion);
+            post.finish_with(encoder, generated, &group, None);
+            gpu.debug_group = Some(group);
             return true;
         }
         #[cfg(target_os = "macos")]
         if let Some(output) = metalfx_output {
-            post.finish_with(encoder, generated, &post.bind(device, &output), None);
+            let group = post.bind(device, &output);
+            post.finish_with(encoder, generated, &group, None);
+            if generated_only() {
+                gpu.debug_group = Some(group);
+            }
             return true;
         }
         #[cfg(target_os = "macos")]

@@ -4,6 +4,7 @@ sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_sdr_frames_flow_through
 sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_fixture_records_pixel_motion_and_generated_frames by-hand manual # requires Apple MetalFX and SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1
 sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_unavailable_returns_to_real_frames by-hand manual # requires Apple MetalFX and SUNRISE_EXPERIMENTAL_METALFX_FRAMEGEN=1
 sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_spatial_and_interpolation_share_the_render_pipeline by-hand manual # requires MetalFX spatial scaling and interpolation on macOS
+sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_hdr_debug_shows_the_generated_texture by-hand manual # requires MetalFX and SUNRISE_FRAMEGEN_DEBUG=generated
 sunrise-client-render gfx::frame_gen::hdr_tests::switching_backends_allocates_only_the_needed_fsr_resources by-hand manual # requires Apple MetalFX and a Metal GPU
 sunrise-client-render gfx::frame_gen::live_fixture_tests::metalfx_replays_live_scene_inputs by-hand manual # requires Apple MetalFX and SUNRISE_METALFX_REPLAY_DIR containing a live fixture
 sunrise-client-render gfx::frame_gen::hdr_tests::metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints by-hand manual # requires MetalFX interpolation and HDR rendering on macOS
