@@ -338,12 +338,9 @@ fn load_input_depth(p: vec2<i32>) -> f32 {
     return textureLoad(input_depth, p, 0).r;
 }
 
-@compute @workgroup_size(8, 8)
-fn prepare_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let p = vec2<i32>(gid.xy);
-    if !is_on_screen(p, params.render_size) {
-        return;
-    }
+// Both backends need the same dilated depth and motion. MetalFX does not
+// consume FSR's reconstructed previous-depth atomic buffer.
+fn prepare_dilated(p: vec2<i32>) -> vec3<f32> {
     let offsets = array(
         vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(0, -1), vec2(-1, 0),
         vec2(-1, 1), vec2(1, 1), vec2(-1, -1), vec2(1, -1),
@@ -367,6 +364,27 @@ fn prepare_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     textureStore(dilated_depth_out, p, vec4(nearest, 0.0, 0.0, 0.0));
     textureStore(dilated_mv_out, p, vec4(mv, 0.0, 0.0));
+    return vec3(mv, nearest);
+}
+
+@compute @workgroup_size(8, 8)
+fn prepare_metalfx_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let p = vec2<i32>(gid.xy);
+    if !is_on_screen(p, params.render_size) {
+        return;
+    }
+    _ = prepare_dilated(p);
+}
+
+@compute @workgroup_size(8, 8)
+fn prepare_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let p = vec2<i32>(gid.xy);
+    if !is_on_screen(p, params.render_size) {
+        return;
+    }
+    let prepared = prepare_dilated(p);
+    let mv = prepared.xy;
+    let nearest = prepared.z;
     // ReconstructPrevDepth
     let moving = mv * f32(length(mv * vec2<f32>(params.display_size)) > 0.1);
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.render_size);

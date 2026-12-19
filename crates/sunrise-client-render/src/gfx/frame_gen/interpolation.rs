@@ -95,6 +95,7 @@ const INPAINTING_LEVELS: u32 = 10;
 
 struct Pipelines {
     prepare: wgpu::ComputePipeline,
+    prepare_metalfx: wgpu::ComputePipeline,
     setup: wgpu::ComputePipeline,
     reconstruct_previous_depth: wgpu::ComputePipeline,
     game_motion_vector_field: wgpu::ComputePipeline,
@@ -321,6 +322,7 @@ impl Interpolation {
             display,
             pipelines: Pipelines {
                 prepare: pipeline("prepare_pass"),
+                prepare_metalfx: pipeline("prepare_metalfx_pass"),
                 setup: pipeline("setup_pass"),
                 reconstruct_previous_depth: pipeline("reconstruct_previous_depth_pass"),
                 game_motion_vector_field: pipeline("game_motion_vector_field_pass"),
@@ -432,6 +434,47 @@ impl Interpolation {
             _pad: [0; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&base));
+        let p = &self.pipelines;
+        let params = || whole(&self.params);
+        let sampler = || wgpu::BindingResource::Sampler(&self.sampler);
+        let groups =
+            |pipeline, entries: &[(u32, wgpu::BindingResource)]| bind(device, pipeline, entries);
+        if prepare_only {
+            let prepare = groups(
+                &p.prepare_metalfx,
+                &[
+                    (0, params()),
+                    (2, view(inputs.depth)),
+                    (34, view(inputs.object_motion)),
+                    (5, view(&r.dilated_depth)),
+                    (6, view(&r.dilated_mv)),
+                ],
+            );
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("MetalFX depth and motion preparation"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&p.prepare_metalfx);
+            pass.set_bind_group(0, &prepare, &[]);
+            pass.dispatch_workgroups(
+                inputs.render_size[0].div_ceil(8),
+                inputs.render_size[1].div_ceil(8),
+                1,
+            );
+            return;
+        }
+        encoder.clear_buffer(&r.rec_prev_depth, 0, None);
+        let prepare = groups(
+            &p.prepare,
+            &[
+                (0, params()),
+                (2, view(inputs.depth)),
+                (34, view(inputs.object_motion)),
+                (5, view(&r.dilated_depth)),
+                (6, view(&r.dilated_mv)),
+                (9, whole(&r.rec_prev_depth)),
+            ],
+        );
         let level_params = |buffers: &[wgpu::Buffer], sizes: &[[u32; 2]]| {
             for (buffer, size) in buffers.iter().zip(sizes) {
                 let params = Params {
@@ -446,48 +489,11 @@ impl Interpolation {
             &self.inpainting_level_params,
             &self.inpainting_pyramid.sizes,
         );
-        for b in [
-            &r.rec_prev_depth,
-            &r.rec_interp_depth,
-            &r.game_x,
-            &r.game_y,
-            &r.of_x,
-            &r.of_y,
-        ] {
+        for b in [&r.rec_interp_depth, &r.game_x, &r.game_y, &r.of_x, &r.of_y] {
             encoder.clear_buffer(b, 0, None);
         }
         if reset {
             encoder.clear_buffer(&self.counters, 0, None);
-        }
-        let p = &self.pipelines;
-        let params = || whole(&self.params);
-        let sampler = || wgpu::BindingResource::Sampler(&self.sampler);
-        let groups =
-            |pipeline, entries: &[(u32, wgpu::BindingResource)]| bind(device, pipeline, entries);
-        let prepare = groups(
-            &p.prepare,
-            &[
-                (0, params()),
-                (2, view(inputs.depth)),
-                (34, view(inputs.object_motion)),
-                (5, view(&r.dilated_depth)),
-                (6, view(&r.dilated_mv)),
-                (9, whole(&r.rec_prev_depth)),
-            ],
-        );
-        if prepare_only {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("MetalFX depth and motion preparation"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&p.prepare);
-            pass.set_bind_group(0, &prepare, &[]);
-            pass.dispatch_workgroups(
-                inputs.render_size[0].div_ceil(8),
-                inputs.render_size[1].div_ceil(8),
-                1,
-            );
-            return;
         }
         let setup = groups(
             &p.setup,
