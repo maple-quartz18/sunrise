@@ -332,6 +332,54 @@ fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore]
+fn switching_backends_allocates_only_the_needed_fsr_resources() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let mut run = Run::new().expect("Metal device required");
+    let output = texture(&run.device, FLOAT);
+    let view = output.create_view(&Default::default());
+    let pixels = light([0, 0]);
+    run.fg.metal_requested = true;
+    run.frame(&pixels, &view);
+    assert!(
+        !run.fg
+            .gpu
+            .as_ref()
+            .unwrap()
+            .interpolation
+            .fsr_resources_allocated()
+    );
+
+    run.fg.stop();
+    run.fg.metal_requested = false;
+    run.frame(&pixels, &view);
+    assert!(
+        run.fg
+            .gpu
+            .as_ref()
+            .unwrap()
+            .interpolation
+            .fsr_resources_allocated()
+    );
+
+    run.fg.stop();
+    run.fg.metal_requested = true;
+    run.frame(&pixels, &view);
+    assert!(
+        !run.fg
+            .gpu
+            .as_ref()
+            .unwrap()
+            .interpolation
+            .fsr_resources_allocated()
+    );
+    run.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
 #[allow(unsafe_code)] // This test owns the queue and its consumer resources.
 fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
     let _gpu = crate::gfx::test_gpu::lock();

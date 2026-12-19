@@ -122,6 +122,11 @@ struct RenderTargets {
     size: [u32; 2],
     dilated_depth: wgpu::TextureView,
     dilated_mv: wgpu::TextureView,
+    fsr: Option<FsrRenderTargets>,
+}
+
+/// Buffers and texture pyramid used only by FSR's interpolation passes.
+struct FsrRenderTargets {
     rec_prev_depth: wgpu::Buffer,
     rec_interp_depth: wgpu::Buffer,
     game_x: wgpu::Buffer,
@@ -224,7 +229,6 @@ fn pyramid(device: &wgpu::Device, label: &str, base: [u32; 2], max: u32) -> Pyra
 impl RenderTargets {
     fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
-        let field = |label| storage(device, label, u64::from(size[0] * size[1]) * 4);
         Self {
             size,
             dilated_depth: view(texture(
@@ -241,6 +245,16 @@ impl RenderTargets {
                 wgpu::TextureFormat::Rg32Float,
                 1,
             )),
+            fsr: None,
+        }
+    }
+}
+
+impl FsrRenderTargets {
+    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        let view = |t: wgpu::Texture| t.create_view(&Default::default());
+        let field = |label| storage(device, label, u64::from(size[0] * size[1]) * 4);
+        Self {
             rec_prev_depth: field("Frame interpolation previous depth"),
             rec_interp_depth: field("Frame interpolation interpolated depth"),
             game_x: field("Frame interpolation game vectors x"),
@@ -301,6 +315,11 @@ fn device_to_view(near: f32, far: f32, fov_y: f32, aspect: f32) -> [f32; 4] {
 }
 
 impl Interpolation {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn fsr_resources_allocated(&self) -> bool {
+        self.previous.is_some() || self.render.as_ref().is_some_and(|r| r.fsr.is_some())
+    }
+
     /// For frames of `display` size; the render size may change between dispatches.
     pub fn new(device: &wgpu::Device, display: [u32; 2]) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -382,10 +401,16 @@ impl Interpolation {
     ) {
         let color = inputs.color.texture();
         let mut reset = inputs.reset;
-        if self
-            .previous
-            .as_ref()
-            .is_none_or(|p| p.size() != color.size() || p.format() != color.format())
+        if prepare_only {
+            // A switch from FSR releases its old history; wgpu retains any
+            // resources still referenced by earlier GPU submissions.
+            self.previous = None;
+        }
+        if !prepare_only
+            && self
+                .previous
+                .as_ref()
+                .is_none_or(|p| p.size() != color.size() || p.format() != color.format())
         {
             self.previous = Some(device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Frame interpolation previous frame"),
@@ -407,9 +432,14 @@ impl Interpolation {
             self.render = Some(RenderTargets::new(device, inputs.render_size));
             reset = true;
         }
-        let r = self.render.as_ref().expect("made above");
-        let previous_texture = self.previous.as_ref().expect("made above");
-        let previous = previous_texture.create_view(&Default::default());
+        let r = self.render.as_mut().expect("made above");
+        if prepare_only {
+            r.fsr = None;
+        }
+        if !prepare_only && r.fsr.is_none() {
+            r.fsr = Some(FsrRenderTargets::new(device, inputs.render_size));
+            reset = true;
+        }
         let display = self.display.map(|v| v as i32);
         let render = inputs.render_size.map(|v| v as i32);
         let flow_size = self
@@ -463,7 +493,10 @@ impl Interpolation {
             );
             return;
         }
-        encoder.clear_buffer(&r.rec_prev_depth, 0, None);
+        let fsr = r.fsr.as_ref().expect("FSR resources made above");
+        let previous_texture = self.previous.as_ref().expect("FSR history made above");
+        let previous = previous_texture.create_view(&Default::default());
+        encoder.clear_buffer(&fsr.rec_prev_depth, 0, None);
         let prepare = groups(
             &p.prepare,
             &[
@@ -472,7 +505,7 @@ impl Interpolation {
                 (34, view(inputs.object_motion)),
                 (5, view(&r.dilated_depth)),
                 (6, view(&r.dilated_mv)),
-                (9, whole(&r.rec_prev_depth)),
+                (9, whole(&fsr.rec_prev_depth)),
             ],
         );
         let level_params = |buffers: &[wgpu::Buffer], sizes: &[[u32; 2]]| {
@@ -484,12 +517,18 @@ impl Interpolation {
                 queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
             }
         };
-        level_params(&self.game_level_params, &r.game_pyramid.sizes);
+        level_params(&self.game_level_params, &fsr.game_pyramid.sizes);
         level_params(
             &self.inpainting_level_params,
             &self.inpainting_pyramid.sizes,
         );
-        for b in [&r.rec_interp_depth, &r.game_x, &r.game_y, &r.of_x, &r.of_y] {
+        for b in [
+            &fsr.rec_interp_depth,
+            &fsr.game_x,
+            &fsr.game_y,
+            &fsr.of_x,
+            &fsr.of_y,
+        ] {
             encoder.clear_buffer(b, 0, None);
         }
         if reset {
@@ -516,29 +555,29 @@ impl Interpolation {
                 (0, params()),
                 (7, view(&r.dilated_depth)),
                 (8, view(&r.dilated_mv)),
-                (10, whole(&r.rec_interp_depth)),
+                (10, whole(&fsr.rec_interp_depth)),
             ],
         );
         let mut entries = vec![
             (0, params()),
             (7, view(&r.dilated_depth)),
             (8, view(&r.dilated_mv)),
-            (13, whole(&r.game_x)),
-            (14, whole(&r.game_y)),
+            (13, whole(&fsr.game_x)),
+            (14, whole(&fsr.game_y)),
         ];
         entries.extend(colors());
         let game_field = groups(&p.game_motion_vector_field, &entries);
-        let game_pyramid: Vec<_> = (0..r.game_pyramid.sizes.len())
+        let game_pyramid: Vec<_> = (0..fsr.game_pyramid.sizes.len())
             .map(|i| {
                 let mut entries = vec![
                     (0, whole(&self.game_level_params[i])),
-                    (26, view(&r.game_pyramid.levels[i])),
+                    (26, view(&fsr.game_pyramid.levels[i])),
                 ];
                 if i == 0 {
-                    entries.extend([(15, whole(&r.game_x)), (16, whole(&r.game_y))]);
+                    entries.extend([(15, whole(&fsr.game_x)), (16, whole(&fsr.game_y))]);
                     groups(&p.game_field_pyramid_first, &entries)
                 } else {
-                    entries.push((25, view(&r.game_pyramid.levels[i - 1])));
+                    entries.push((25, view(&fsr.game_pyramid.levels[i - 1])));
                     groups(&p.game_field_pyramid, &entries)
                 }
             })
@@ -546,33 +585,33 @@ impl Interpolation {
         let mut entries = vec![
             (0, params()),
             (21, view(inputs.flow_vectors)),
-            (17, whole(&r.of_x)),
-            (18, whole(&r.of_y)),
+            (17, whole(&fsr.of_x)),
+            (18, whole(&fsr.of_y)),
         ];
         entries.extend(colors());
         let flow_field = groups(&p.optical_flow_vector_field, &entries);
         let game_mv = || {
             [
-                (15, whole(&r.game_x)),
-                (16, whole(&r.game_y)),
-                (27, view(&r.game_pyramid.all)),
+                (15, whole(&fsr.game_x)),
+                (16, whole(&fsr.game_y)),
+                (27, view(&fsr.game_pyramid.all)),
             ]
         };
         let mut entries = vec![
             (0, params()),
             (7, view(&r.dilated_depth)),
-            (11, whole(&r.rec_prev_depth)),
-            (12, whole(&r.rec_interp_depth)),
-            (29, view(&r.disocclusion)),
+            (11, whole(&fsr.rec_prev_depth)),
+            (12, whole(&fsr.rec_interp_depth)),
+            (29, view(&fsr.disocclusion)),
         ];
         entries.extend(game_mv());
         let disocclusion = groups(&p.disocclusion_mask, &entries);
         let mut entries = vec![
             (0, params()),
-            (19, whole(&r.of_x)),
-            (20, whole(&r.of_y)),
+            (19, whole(&fsr.of_x)),
+            (20, whole(&fsr.of_y)),
             (24, whole(&self.counters)),
-            (30, view(&r.disocclusion)),
+            (30, view(&fsr.disocclusion)),
             (31, view(&self.interpolated)),
         ];
         entries.extend(game_mv());
@@ -619,7 +658,7 @@ impl Interpolation {
         if !reset {
             run(&p.reconstruct_previous_depth, &reconstruct, (rx, ry));
             run(&p.game_motion_vector_field, &game_field, (rx, ry));
-            for (i, (group, size)) in game_pyramid.iter().zip(&r.game_pyramid.sizes).enumerate() {
+            for (i, (group, size)) in game_pyramid.iter().zip(&fsr.game_pyramid.sizes).enumerate() {
                 let pipeline = if i == 0 {
                     &p.game_field_pyramid_first
                 } else {
