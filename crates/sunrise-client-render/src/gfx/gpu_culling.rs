@@ -3771,6 +3771,8 @@ pub(super) mod tests {
                     let job = Job {
                         prior: Vec::new(),
                         encoder,
+                        #[cfg(target_os = "macos")]
+                        metalfx_wait: None,
                         surface: None,
                         after,
                         lost: None,

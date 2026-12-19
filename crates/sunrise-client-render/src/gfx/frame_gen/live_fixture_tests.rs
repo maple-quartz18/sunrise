@@ -111,6 +111,8 @@ fn metalfx_replays_live_scene_inputs() {
         wgpu::TextureFormat::Bgra8Unorm,
     )
     .unwrap();
+    let submitter = crate::gfx::submit::Queue::new(queue.clone(), true);
+    assert!(submitter.threaded());
     for index in 0..4 {
         upload(&current, if index == 3 { &after } else { &before });
         upload(
@@ -176,7 +178,22 @@ fn metalfx_replays_live_scene_inputs() {
             },
             size,
         );
-        let submitted = unsafe { completion.submit(&queue, vec![consumer.finish()]) }.unwrap();
+        let render_thread = std::thread::current().id();
+        let (callback_tx, callback_rx) = std::sync::mpsc::channel();
+        submitter
+            .submit_later(crate::gfx::submit::Job {
+                prior: Vec::new(),
+                encoder: consumer,
+                metalfx_wait: Some(completion),
+                surface: None,
+                after: Some(Box::new(move || {
+                    callback_tx.send(std::thread::current().id()).unwrap()
+                })),
+                lost: None,
+            })
+            .unwrap_or_else(|_| panic!("MetalFX submit thread unavailable"));
+        let submitted = submitter.landed().expect("consumer submission landed");
+        assert_ne!(callback_rx.recv().unwrap(), render_thread);
         device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),

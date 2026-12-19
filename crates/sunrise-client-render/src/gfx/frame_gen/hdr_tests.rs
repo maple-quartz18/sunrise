@@ -210,8 +210,19 @@ impl Run {
         );
         #[cfg(target_os = "macos")]
         if let Some(completion) = self.fg.take_metalfx_completion() {
-            // SAFETY: Run uses one device and submits the whole consumer encoder.
-            unsafe { completion.submit(queue, vec![encoder.finish()]) }.unwrap();
+            let submitter = crate::gfx::submit::Queue::new(queue.clone(), true);
+            assert!(submitter.threaded());
+            submitter
+                .submit_later(crate::gfx::submit::Job {
+                    prior: Vec::new(),
+                    encoder,
+                    metalfx_wait: Some(completion),
+                    surface: None,
+                    after: None,
+                    lost: None,
+                })
+                .unwrap_or_else(|_| panic!("MetalFX submit thread unavailable"));
+            assert!(submitter.landed().is_some());
         } else {
             queue.submit([encoder.finish()]);
         }

@@ -341,8 +341,16 @@ mod tests {
                 },
                 output.size(),
             );
-            // SAFETY: strict gates were enabled before this encoder was created.
-            let index = unsafe { completion.submit(&queue, vec![encoder.finish()]) }.unwrap();
+            let consumer = encoder.finish();
+            let submit_queue = queue.clone();
+            // SAFETY: strict gates were enabled before the consumer was encoded,
+            // and both queues refer to the scaler's originating device.
+            let index = std::thread::spawn(move || unsafe {
+                completion.submit(&submit_queue, vec![consumer])
+            })
+            .join()
+            .unwrap()
+            .unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             buffer
                 .slice(..)

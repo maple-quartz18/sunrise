@@ -678,6 +678,45 @@ impl Queue {
     }
 }
 
+/// An independently retained Metal shared event used for an external GPU wait.
+/// Its native object stays within the Metal HAL; no Metal-Rust thread-bound
+/// wrapper is transferred to another thread.
+#[derive(Debug)]
+pub struct ExternalSharedEvent {
+    raw: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+}
+
+impl ExternalSharedEvent {
+    /// Retain a shared event obtained from Metal-Rust.
+    ///
+    /// # Safety
+    /// The caller must ensure every queue that uses this event belongs to the
+    /// originating Metal device and must obey the queue's submission ordering.
+    pub unsafe fn from_metal_rust(event: &metal_rust::metal::SharedEvent) -> Self {
+        let event = event.clone().into_ffi();
+        // SAFETY: the FFI wrapper retains a live MTLSharedEvent.
+        let raw = unsafe { event.as_mtl_shared_event() }.retain();
+        Self { raw }
+    }
+
+    /// Stage this event for a queue submission.
+    ///
+    /// # Safety
+    /// The event must belong to this queue's device, and staging and submit
+    /// must be serialized under the wgpu submission lock.
+    pub unsafe fn stage_wait(&self, queue: &Queue, value: u64) {
+        queue.add_wait_event(self.raw.clone(), value);
+    }
+
+    /// Undo an unconsumed staged wait after a failed submission.
+    ///
+    /// # Safety
+    /// The caller must hold the same submission lock used for staging.
+    pub unsafe fn remove_wait(&self, queue: &Queue) -> bool {
+        queue.remove_wait_event(&self.raw)
+    }
+}
+
 type PendingEvents = Mutex<Vec<(Retained<ProtocolObject<dyn MTLSharedEvent>>, u64)>>;
 
 /// Internal relay used by [`Queue::enable_strict_event_sync`] to chain

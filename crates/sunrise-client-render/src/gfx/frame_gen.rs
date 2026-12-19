@@ -625,6 +625,19 @@ impl FrameGen {
     /// Hand this frame's pair to the present thread, after the frame's submission: the
     /// made frame (when `made`) goes first.
     pub fn present(&mut self, real: wgpu::Texture, generated: wgpu::Texture, made: bool) {
+        if let Some(present) = self.prepare_present(real, generated, made) {
+            present();
+        }
+    }
+
+    /// Build the handoff on the render thread; the submit thread calls it only
+    /// once the generated and real frame commands have been submitted.
+    pub(super) fn prepare_present(
+        &mut self,
+        real: wgpu::Texture,
+        generated: wgpu::Texture,
+        made: bool,
+    ) -> Option<super::submit::AfterSubmit> {
         let now = Instant::now();
         if let Some(last) = self.last {
             // A real frame's time, smoothed: the made frame shows for half of it.
@@ -638,9 +651,7 @@ impl FrameGen {
             self.made_share = Some(self.made as f32 / self.real as f32);
             (self.real, self.made, self.shown_since) = (0, 0, now);
         }
-        let Some(send) = self.presenter.as_ref().and_then(|p| p.send.as_ref()) else {
-            return;
-        };
+        let send = self.presenter.as_ref()?.send.as_ref()?.clone();
         let pair = if generated_only() && made {
             Pair {
                 first: None,
@@ -666,7 +677,9 @@ impl FrameGen {
                 metalfx: false,
             }
         };
-        let _ = send.send(pair);
+        Some(Box::new(move || {
+            let _ = send.send(pair);
+        }))
     }
 }
 

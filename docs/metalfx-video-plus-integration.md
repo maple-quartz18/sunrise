@@ -44,6 +44,15 @@ the number of in-flight submissions, so sustained producer overload
 still needs upstream frame pacing. Asynchronous interpolation requires a shared
 producer event and returns an error if one is unavailable.
 
+On macOS the frame-generation consumer can be finished and submitted on Sunrise's
+submit thread. The Metal HAL retains the shared event independently; registration
+and the queue submission run together under wgpu's submission lock. Only after
+that submission does the worker hand the frame pair to the presentation thread.
+`SUNRISE_SUBMIT_THREAD=0` disables this path. Frames requiring synchronous
+readback, error scopes, first-frame handling, or reconfiguration still submit on
+the render thread. Subsequent queue access can wait for an outstanding CPU-side
+submission; this is not a claim that the renderer never blocks.
+
 Before assigning textures, both effects check the actual native usage flags
 against the requirements reported by that effect. Output textures must also use
 private Metal storage. The bridge validates 2D, single-sample, single-layer and

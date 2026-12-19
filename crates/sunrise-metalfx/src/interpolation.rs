@@ -10,11 +10,12 @@ use metal_rust::metal4::CompilerDescriptor;
 const SURPLUS_IDLE_SUBMISSIONS: u64 = 120;
 
 /// Metal completion event used to gate one wgpu consumer submission.
-pub struct ConsumerWait(metal_rust::metal::SharedEvent);
+pub struct ConsumerWait(wgpu::hal::metal::ExternalSharedEvent);
 
 impl ConsumerWait {
     pub(crate) fn new(event: metal_rust::metal::SharedEvent) -> Self {
-        Self(event)
+        // SAFETY: submit's caller guarantees queue and event device identity.
+        Self(unsafe { wgpu::hal::metal::ExternalSharedEvent::from_metal_rust(&event) })
     }
     /// Submit consumers after the Metal 4 producer, without a CPU GPU wait.
     ///
@@ -38,14 +39,14 @@ impl ConsumerWait {
                         .as_any()
                         .downcast_ref::<wgpu::hal::metal::Queue>()
                         .expect("Metal queue required");
-                    metal.add_wait_metal_rust_event(&event, 1);
+                    event.stage_wait(metal, 1);
                 },
                 |raw| {
                     let metal = raw
                         .as_any()
                         .downcast_ref::<wgpu::hal::metal::Queue>()
                         .expect("Metal queue required");
-                    metal.remove_wait_metal_rust_event(&event);
+                    event.remove_wait(metal);
                 },
             )
         };
@@ -306,7 +307,7 @@ impl Interpolator {
         let event = self.device.new_shared_event().map_err(|e| e.to_string())?;
         // SAFETY: inherited from this method's caller.
         let ready = unsafe { self.interpolate_wgpu_impl(device, submission, frame, Some(&event)) }?;
-        Ok((ready, ConsumerWait(event)))
+        Ok((ready, ConsumerWait::new(event)))
     }
 
     unsafe fn interpolate_wgpu_impl(
@@ -585,6 +586,12 @@ mod tests {
     use super::{Frame, Interpolator, WgpuFrame};
     use metal_rust::ResourceOptions;
     use metal_rust::metal::{PixelFormat, Region, TextureDescriptor, TextureUsage};
+
+    #[test]
+    fn consumer_wait_can_be_moved_to_a_submit_thread() {
+        fn requires_send<T: Send>() {}
+        requires_send::<super::ConsumerWait>();
+    }
 
     #[test]
     #[ignore]

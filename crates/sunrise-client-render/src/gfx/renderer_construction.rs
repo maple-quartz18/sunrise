@@ -2385,7 +2385,7 @@ impl Renderer {
             ray_scene: surface_setup::ray_query::ray_scene::RayScene::new(&device),
             device,
             reuse,
-            queue: submit::Queue::new(queue, submit::wanted()),
+            queue: submit::Queue::new(queue, submit::wanted() || submit::wanted_for_metalfx()),
             deferred: None,
             device_lost,
             device_id,

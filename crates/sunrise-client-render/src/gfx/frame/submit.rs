@@ -32,7 +32,7 @@ impl Renderer {
             prior,
             readback,
             target_texture,
-            fg_frames,
+            mut fg_frames,
             fg_made,
             has_section_copies,
             lifts_world,
@@ -105,6 +105,13 @@ impl Renderer {
                 Some(copy_frame(&self.device, &mut encoder, &texture, size))
             });
         let first_frame = self.first_frame == FirstFrame::Submit;
+        #[cfg(target_os = "macos")]
+        let mut completion = self.frame_gen.take_metalfx_completion();
+        #[cfg(target_os = "macos")]
+        let defer_metalfx =
+            self.frame_gen.metal_requested && fg_frames.is_some() && self.queue.threaded();
+        #[cfg(not(target_os = "macos"))]
+        let defer_metalfx = false;
         // Finished, submitted and presented on the submit thread when nothing after the
         // submission needs this one: screenshots' readbacks, the error scopes (one per
         // thread), the first frame's startup log, VSync's frame callback, a reconfigure.
@@ -112,8 +119,9 @@ impl Renderer {
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
         let (encoder, surface_frame, after, prior) = if readback.is_none()
+            && (submit::wanted() || defer_metalfx)
             && frame.pack.frame_timing.is_none()
-            && fg_frames.is_none()
+            && (fg_frames.is_none() || defer_metalfx)
             && hdr_readback.is_none()
             && checks.is_none()
             && !first_frame
@@ -121,7 +129,7 @@ impl Renderer {
             && self.hdr_marker.is_none()
             && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
         {
-            let offscreen = surface_frame.is_none();
+            let offscreen = self.surface.is_none();
             // Occlusion culling's results, GPU culling's statistics and a shader pack's centre
             // depth are read back as soon as the frame is submitted, as here.
             let culling = self.after_submit();
@@ -129,19 +137,32 @@ impl Renderer {
                 Some((_, Some(post))) => post.submitted(),
                 _ => None,
             };
-            let after = (culling.is_some() || center.is_some()).then(|| {
-                Box::new(move || {
-                    if let Some(read) = culling {
-                        read();
-                    }
-                    if let Some(read) = center {
-                        read();
-                    }
-                }) as submit::AfterSubmit
-            });
+            let presentation = if defer_metalfx {
+                fg_frames.take().and_then(|(real, generated)| {
+                    self.frame_gen.prepare_present(real, generated, fg_made)
+                })
+            } else {
+                None
+            };
+            let after =
+                (culling.is_some() || center.is_some() || presentation.is_some()).then(|| {
+                    Box::new(move || {
+                        if let Some(read) = culling {
+                            read();
+                        }
+                        if let Some(read) = center {
+                            read();
+                        }
+                        if let Some(present) = presentation {
+                            present();
+                        }
+                    }) as submit::AfterSubmit
+                });
             let job = submit::Job {
                 prior,
                 encoder,
+                #[cfg(target_os = "macos")]
+                metalfx_wait: completion.take(),
                 surface: surface_frame,
                 after,
                 lost: Some(self.device_lost.clone()),
@@ -156,7 +177,13 @@ impl Renderer {
                     self.shadow_visible = shadow_visible;
                     return Ok(true);
                 }
-                Err(back) => (back.encoder, back.surface, back.after, back.prior),
+                Err(back) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        completion = back.metalfx_wait;
+                    }
+                    (back.encoder, back.surface, back.after, back.prior)
+                }
             }
         } else {
             (encoder, surface_frame, None, prior)
@@ -171,8 +198,6 @@ impl Renderer {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
-        #[cfg(target_os = "macos")]
-        let completion = self.frame_gen.take_metalfx_completion();
         #[cfg(target_os = "macos")]
         let submission = if let Some(completion) = completion {
             // SAFETY: the event and queue belong to the renderer's device;

@@ -23,6 +23,12 @@ pub fn wanted() -> bool {
     }
 }
 
+/// MetalFX may hand its event-gated consumer to the submit thread on macOS.
+/// The explicit global opt-out still disables the thread.
+pub fn wanted_for_metalfx() -> bool {
+    cfg!(target_os = "macos") && std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() != Ok("0")
+}
+
 /// Work to start right after a frame's submission (a readback's `map_async`).
 pub type AfterSubmit = Box<dyn FnOnce() + Send>;
 
@@ -31,6 +37,9 @@ pub struct Job {
     /// Native interop submissions that precede the final frame encoder.
     pub prior: Vec<wgpu::CommandBuffer>,
     pub encoder: wgpu::CommandEncoder,
+    /// A native MetalFX producer that the frame's command buffers must await.
+    #[cfg(target_os = "macos")]
+    pub metalfx_wait: Option<sunrise_metalfx::interpolation::ConsumerWait>,
     pub surface: Option<wgpu::SurfaceTexture>,
     pub after: Option<AfterSubmit>,
     /// The renderer's device-loss flag: once it is set after the submission, the frame's
@@ -63,6 +72,7 @@ pub struct Queue {
 
 impl Queue {
     /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
+    #[allow(unsafe_code)] // MetalFX jobs preserve their originating queue and strict gates.
     pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
         let mut this = Self {
             queue,
@@ -86,6 +96,17 @@ impl Queue {
                         .into_iter()
                         .chain([job.encoder.finish()])
                         .collect::<Vec<_>>();
+                    #[cfg(target_os = "macos")]
+                    let submission = if let Some(wait) = job.metalfx_wait {
+                        // SAFETY: the render thread created this token for the
+                        // same device and encoded these commands after strict
+                        // Metal event synchronization was enabled.
+                        unsafe { wait.submit(&queue, commands) }
+                            .expect("Sunrise renderer: MetalFX consumer submission failed")
+                    } else {
+                        queue.submit(commands)
+                    };
+                    #[cfg(not(target_os = "macos"))]
                     let submission = queue.submit(commands);
                     let lost = || {
                         job.lost
@@ -240,6 +261,8 @@ mod tests {
             let job = Job {
                 prior: Vec::new(),
                 encoder,
+                #[cfg(target_os = "macos")]
+                metalfx_wait: None,
                 surface: None,
                 after: None,
                 lost: None,

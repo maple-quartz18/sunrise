@@ -1006,8 +1006,19 @@ mod tests {
             },
             output.size(),
         );
-        // SAFETY: strict gating was enabled before the consumer encoder was created.
-        let submitted = unsafe { completion.submit(&queue, vec![after.finish()]) }.unwrap();
+        let submitter = super::super::submit::Queue::new(queue.clone(), true);
+        assert!(submitter.threaded());
+        submitter
+            .submit_later(super::super::submit::Job {
+                prior: Vec::new(),
+                encoder: after,
+                metalfx_wait: Some(completion),
+                surface: None,
+                after: None,
+                lost: None,
+            })
+            .unwrap_or_else(|_| panic!("submit thread unavailable"));
+        let submitted = submitter.landed().expect("consumer submission landed");
         let (tx, rx) = std::sync::mpsc::channel();
         readback
             .slice(..)
