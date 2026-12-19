@@ -36,8 +36,11 @@ The wgpu submission fence gates each effect's producer inputs. Its completion ev
 is registered under the wgpu submission lock and gates the corresponding consumer
 command buffers. Texture initialization and per-frame ordering passes keep wgpu's
 resource tracker aware of reuse; Metal-Rust retains native resources through the GPU
-work. Two allocator slots allow up to two native submissions in flight, with bounded waiting
-when neither slot is available.
+work. Allocator slots are reused only after completion; if all slots are busy, a
+new slot keeps the render thread from waiting for GPU completion. The pool can
+grow with the number of in-flight submissions, so sustained producer overload
+still needs upstream frame pacing. Asynchronous interpolation requires a shared
+producer event and returns an error if one is unavailable.
 
 Before assigning textures, both effects check the actual native usage flags
 against the requirements reported by that effect. Output textures must also use

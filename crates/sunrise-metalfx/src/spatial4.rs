@@ -7,13 +7,28 @@ pub struct Spatial4 {
     scaler: metal_rust::metal4_fx::SpatialScaler,
     device: metal_rust::Device,
     queue: metal_rust::metal4::CommandQueue,
-    allocators: [metal_rust::metal4::CommandAllocator; 2],
+    slots: std::cell::RefCell<Vec<SpatialSlot>>,
     _residency: metal_rust::metal::ResidencySet,
     _input: metal_rust::Texture,
     _output: metal_rust::Texture,
     poisoned: std::cell::Cell<bool>,
-    pending: std::cell::RefCell<[Option<metal_rust::metal4::SubmittedCommandBuffers>; 2]>,
     next_slot: std::cell::Cell<usize>,
+}
+
+struct SpatialSlot {
+    pending: Option<metal_rust::metal4::SubmittedCommandBuffers>,
+    allocator: metal_rust::metal4::CommandAllocator,
+}
+
+impl SpatialSlot {
+    fn new(device: &metal_rust::Device) -> Result<Self, String> {
+        Ok(Self {
+            pending: None,
+            allocator: device
+                .new_mtl4_command_allocator()
+                .map_err(|e| e.to_string())?,
+        })
+    }
 }
 
 impl Spatial4 {
@@ -97,10 +112,7 @@ impl Spatial4 {
         scaler.set_color_texture(Some(&input)).map_err(err)?;
         scaler.set_output_texture(Some(&output)).map_err(err)?;
         let queue = native.new_mtl4_command_queue().map_err(err)?;
-        let allocators = [
-            native.new_mtl4_command_allocator().map_err(err)?,
-            native.new_mtl4_command_allocator().map_err(err)?,
-        ];
+        let slots = vec![SpatialSlot::new(&native)?, SpatialSlot::new(&native)?];
         let residency = native
             .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(err)?)
             .map_err(err)?;
@@ -116,12 +128,11 @@ impl Spatial4 {
             scaler,
             device: native,
             queue,
-            allocators,
+            slots: std::cell::RefCell::new(slots),
             _residency: residency,
             _input: input,
             _output: output,
             poisoned: std::cell::Cell::new(false),
-            pending: std::cell::RefCell::new([None, None]),
             next_slot: std::cell::Cell::new(0),
         })
     }
@@ -142,33 +153,41 @@ impl Spatial4 {
         if self.poisoned.replace(true) {
             return Err("Metal 4 spatial scaler requires recreation after an error".into());
         }
-        let mut pending = self.pending.borrow_mut();
-        let preferred = self.next_slot.get();
-        let other = (preferred + 1) % 2;
-        let available = |slot: usize| -> Result<bool, String> {
-            pending[slot]
+        let mut slots = self.slots.borrow_mut();
+        let mut available = None;
+        for offset in 0..slots.len() {
+            let index = (self.next_slot.get() + offset) % slots.len();
+            if slots[index]
+                .pending
                 .as_ref()
-                .map_or(Ok(true), |work| work.is_complete().map_err(err))
+                .map_or(Ok(true), |work| work.is_complete().map_err(err))?
+            {
+                available = Some(index);
+                break;
+            }
+        }
+        let index = match available {
+            Some(index) => index,
+            None => {
+                slots.push(SpatialSlot::new(&self.device)?);
+                slots.len() - 1
+            }
         };
-        let slot = if !available(preferred)? && available(other)? {
-            other
-        } else {
-            preferred
-        };
-        self.next_slot.set((slot + 1) % 2);
-        if let Some(previous) = pending[slot].take() {
+        self.next_slot.set((index + 1) % slots.len());
+        let slot = &mut slots[index];
+        if let Some(previous) = slot.pending.take() {
             previous.wait().map_err(err)?;
         }
         let fence = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
             .and_then(|fence| fence.metal_rust_submission_event())
             .ok_or("Metal submission event unavailable")?;
         let completion = self.device.new_shared_event().map_err(err)?;
-        self.allocators[slot].reset_safe().map_err(err)?;
+        slot.allocator.reset_safe().map_err(err)?;
         let mut command = self
             .device
             .new_mtl4_command_buffer()
             .map_err(err)?
-            .begin(&self.allocators[slot], None)
+            .begin(&slot.allocator, None)
             .map_err(err)?;
         self.scaler
             .encode_to_command_buffer(&mut command)
@@ -178,7 +197,7 @@ impl Spatial4 {
             .wait_for_event(&fence, submission.hal_fence_value())
             .map_err(err)?;
         let submitted = self.queue.submit(vec![command], None).map_err(err)?;
-        pending[slot] = Some(submitted);
+        slot.pending = Some(submitted);
         self.queue
             .signal_event(&completion.as_event(), 1)
             .map_err(err)?;
@@ -189,8 +208,8 @@ impl Spatial4 {
 
 impl Drop for Spatial4 {
     fn drop(&mut self) {
-        for pending in self.pending.get_mut() {
-            if let Some(pending) = pending.take() {
+        for slot in self.slots.get_mut() {
+            if let Some(pending) = slot.pending.take() {
                 let _ = pending.wait();
             }
         }
@@ -255,9 +274,24 @@ mod tests {
                 }));
             }
             let index = queue.submit([encoder.finish()]);
-            // SAFETY: the producer owns both textures, and the consumer below is
-            // submitted with the returned event before any subsequent access.
-            let completion = unsafe { scaler.scale_async(&device, index) }.unwrap();
+            // Hold the Metal 4 queue so three submissions necessarily overlap.
+            // A separate queue releases the gate after the slot pool has grown.
+            let gate = scaler.device.new_shared_event().unwrap();
+            scaler.queue.wait_for_event(&gate.as_event(), 1).unwrap();
+            let mut completions = Vec::new();
+            for _ in 0..3 {
+                // SAFETY: the same Metal queue orders all three writes, and the
+                // consumer below waits for the last one before accessing output.
+                completions.push(unsafe { scaler.scale_async(&device, index.clone()) }.unwrap());
+            }
+            assert_eq!(scaler.slots.borrow().len(), 3);
+            scaler
+                .device
+                .new_mtl4_command_queue()
+                .unwrap()
+                .signal_event(&gate.as_event(), 1)
+                .unwrap();
+            let completion = completions.pop().unwrap();
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: u64::from(128 * 128 * bytes_per_pixel),

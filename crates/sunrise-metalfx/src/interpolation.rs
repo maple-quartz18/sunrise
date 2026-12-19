@@ -60,7 +60,7 @@ pub struct Interpolator {
     #[cfg(test)]
     motion_scale_override: Option<[f32; 2]>,
     // Slots are dropped before the queue and keep submitted resources alive.
-    slots: [InterpolationSlot; 2],
+    slots: Vec<InterpolationSlot>,
     next_slot: usize,
     effect: metal_rust::metal4_fx::FrameInterpolator,
     device: metal_rust::Device,
@@ -82,6 +82,23 @@ struct InterpolationSlot {
 }
 
 impl InterpolationSlot {
+    fn new(
+        device: &metal_rust::Device,
+        queue: &metal_rust::metal4::CommandQueue,
+    ) -> Result<Self, String> {
+        let map = |error: metal_rust::Error| error.to_string();
+        let allocator = device.new_mtl4_command_allocator().map_err(map)?;
+        let residency = device
+            .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(map)?)
+            .map_err(map)?;
+        queue.add_residency_set(&residency).map_err(map)?;
+        Ok(Self {
+            pending: None,
+            allocator,
+            residency,
+        })
+    }
+
     fn available(&self) -> Result<bool, String> {
         match &self.pending {
             None => Ok(true),
@@ -231,19 +248,10 @@ impl Interpolator {
             effect.output_texture_usage().map_err(map)?.as_raw(),
         ];
         let queue = native.new_mtl4_command_queue().map_err(map)?;
-        let make_slot = || -> Result<InterpolationSlot, String> {
-            let allocator = native.new_mtl4_command_allocator().map_err(map)?;
-            let residency = native
-                .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(map)?)
-                .map_err(map)?;
-            queue.add_residency_set(&residency).map_err(map)?;
-            Ok(InterpolationSlot {
-                pending: None,
-                allocator,
-                residency,
-            })
-        };
-        let slots = [make_slot()?, make_slot()?];
+        let slots = vec![
+            InterpolationSlot::new(&native, &queue)?,
+            InterpolationSlot::new(&native, &queue)?,
+        ];
         Ok(Self {
             #[cfg(test)]
             motion_scale_override: None,
@@ -346,12 +354,14 @@ impl Interpolator {
                 ));
             }
         }
-        // Wait on the exact producer submission from the Metal 4 queue when
-        // wgpu exposes its shared fence; retain the CPU wait as a fallback.
+        // An asynchronous call must never silently wait for the producer on
+        // the CPU. The synchronous API can still use that fallback.
         let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
             .and_then(|fence| fence.metal_rust_submission_event());
         let producer_wait = if let Some(event) = event {
             Some((event, submission.hal_fence_value()))
+        } else if completion.is_some() {
+            return Err("Metal submission event unavailable for asynchronous interpolation".into());
         } else {
             device
                 .poll(wgpu::PollType::Wait {
@@ -442,14 +452,24 @@ impl Interpolator {
         }
         // The allocator and residency set cannot be reused until the preceding
         // submission completes. A dropped interpolator waits in Pending's Drop.
-        let preferred = self.next_slot;
-        let alternate = (preferred + 1) % self.slots.len();
-        let slot_index =
-            if !self.slots[preferred].available()? && self.slots[alternate].available()? {
-                alternate
-            } else {
-                preferred
-            };
+        let mut slot_index = None;
+        for offset in 0..self.slots.len() {
+            let candidate = (self.next_slot + offset) % self.slots.len();
+            if self.slots[candidate].available()? {
+                slot_index = Some(candidate);
+                break;
+            }
+        }
+        // Never block the render thread on an in-flight allocator. Keep each
+        // allocator, residency set and its textures alive until GPU completion.
+        let slot_index = match slot_index {
+            Some(index) => index,
+            None => {
+                self.slots
+                    .push(InterpolationSlot::new(&self.device, &self.queue)?);
+                self.slots.len() - 1
+            }
+        };
         self.next_slot = (slot_index + 1) % self.slots.len();
         let slot = &mut self.slots[slot_index];
         if let Some(previous) = slot.pending.take() {
@@ -1014,12 +1034,17 @@ mod tests {
         }
         upload(&depth, &depth_values, 512);
         upload(&motion, &motion_values, 512);
+        // Keep the Metal 4 queue busy while all three frames are encoded, so
+        // the third frame must acquire a new slot without waiting on the CPU.
+        let gate = fx.device.new_shared_event().unwrap();
+        fx.queue.wait_for_event(&gate.as_event(), 1).unwrap();
+        let mut completions = Vec::new();
         for index in 0..3 {
             let submission = queue.submit([]);
-            // SAFETY: all uploads precede this submission, and no other queue
-            // accesses these textures until the synchronous call returns.
-            let ready = unsafe {
-                fx.interpolate_wgpu_and_wait(
+            // SAFETY: uploads precede each submission, and the same Metal 4
+            // queue orders the writes until the final consumer waits below.
+            let (ready, completion) = unsafe {
+                fx.interpolate_wgpu_async(
                     &device,
                     submission,
                     WgpuFrame {
@@ -1038,8 +1063,20 @@ mod tests {
                 )
             }
             .unwrap();
+            completions.push(completion);
             assert_eq!(ready, index == 2);
         }
+        assert_eq!(fx.slots.len(), 3);
+        fx.device
+            .new_mtl4_command_queue()
+            .unwrap()
+            .signal_event(&gate.as_event(), 1)
+            .unwrap();
+        // SAFETY: the queue belongs to the same device and is gated before
+        // creating the consumer command encoder.
+        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        hal_queue.enable_strict_event_sync().unwrap();
+        drop(hal_queue);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 128 * 128 * 8,
@@ -1059,7 +1096,14 @@ mod tests {
             },
             output.size(),
         );
-        queue.submit([encoder.finish()]);
+        // SAFETY: the final completion orders all earlier Metal 4 submissions.
+        unsafe {
+            completions
+                .pop()
+                .unwrap()
+                .submit(&queue, vec![encoder.finish()])
+        }
+        .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         readback
             .slice(..)
@@ -1111,6 +1155,7 @@ mod tests {
                 "history reset must restart both warm-up frames"
             );
         }
+        assert_eq!(fx.slots.len(), 3, "completed slots should be reused");
         let (other_device, _) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         // SAFETY: rejection occurs before any GPU access or submission wait.
