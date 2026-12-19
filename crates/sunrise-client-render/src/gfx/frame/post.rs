@@ -54,6 +54,8 @@ pub(in crate::gfx) struct PostPassArgs<'a> {
 }
 
 pub(in crate::gfx) struct PostPassResult {
+    /// Command buffers that must run before the continuation encoder (MetalFX spatial scaling).
+    pub(in crate::gfx) prior: Vec<wgpu::CommandBuffer>,
     pub(in crate::gfx) readback: Option<(ScreenshotRequest, wgpu::Buffer)>,
     pub(in crate::gfx) target_texture: wgpu::Texture,
     pub(in crate::gfx) fg_made: bool,
@@ -116,6 +118,7 @@ impl Renderer {
         } = args;
 
         let mut fg_made = false;
+        let mut prior = Vec::new();
         // Sunrise's HDR as served to the pack whose post passes draw this frame; `None` when none
         // draws (no pack, or no scaled target to run it on: the world without its passes).
         let mut drawn_pack_hdr = None;
@@ -453,12 +456,43 @@ impl Renderer {
             fg_made =
                 self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world);
         } else if scaled.is_some() {
-            self.world_post.finish(
-                &self.queue,
-                &mut encoder,
-                &view_target,
-                self.own_timing.as_mut(),
-            );
+            #[cfg(target_os = "macos")]
+            let spatial_requested = self.world_post.prepare_spatial(&mut encoder);
+            #[cfg(not(target_os = "macos"))]
+            let spatial_requested = false;
+            if spatial_requested {
+                // Finish the world/initialization work first. The scaler gets a fresh raw-HAL
+                // encoder, followed by a fresh safe wgpu encoder for the final composite.
+                prior.push(encoder.finish());
+                let mut scaler_encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Sunrise MetalFX Spatial"),
+                        });
+                let group = self
+                    .world_post
+                    .encode_spatial(&mut scaler_encoder)
+                    .expect("prepared MetalFX spatial target");
+                prior.push(scaler_encoder.finish());
+                encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Sunrise frame after MetalFX spatial scaling"),
+                    });
+                self.world_post.finish_spatial(
+                    &mut encoder,
+                    &view_target,
+                    group,
+                    self.own_timing.as_mut(),
+                );
+            } else {
+                self.world_post.finish(
+                    &self.queue,
+                    &mut encoder,
+                    &view_target,
+                    self.own_timing.as_mut(),
+                );
+            }
         }
         if !frame.title {
             self.draw_world_views(
@@ -559,6 +593,7 @@ impl Renderer {
         Ok((
             encoder,
             PostPassResult {
+                prior,
                 readback,
                 target_texture,
                 fg_made,

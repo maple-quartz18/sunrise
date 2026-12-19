@@ -1,0 +1,16 @@
+[package]
+name = "sunrise-metalfx"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Safe MetalFX spatial scaling bridge for Sunrise's wgpu Metal renderer"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "metal"] }
+metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "78470112b7cf7b58fa3b13633a703dfe7cc0993e" }
+
+
+[lints]
+workspace = true

@@ -38,6 +38,7 @@ members = [
     "crates/sunrise-client-input",
     "crates/sunrise-border",
     "crates/sunrise-client-render",
+    "crates/sunrise-metalfx",
     "crates/sunrise-render-core",
     "crates/sunrise-render-shaderpack",
     "crates/sunrise-command",

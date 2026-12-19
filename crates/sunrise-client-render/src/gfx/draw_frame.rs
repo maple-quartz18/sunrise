@@ -4056,6 +4056,7 @@ impl Renderer {
         let (
             encoder,
             PostPassResult {
+                prior,
                 readback,
                 target_texture,
                 fg_made,
@@ -4124,6 +4125,7 @@ impl Renderer {
                 checks,
                 surface_frame,
                 reconfigure,
+                prior,
                 readback,
                 target_texture: &target_texture,
                 fg_frames,

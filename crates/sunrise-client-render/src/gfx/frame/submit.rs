@@ -1,6 +1,7 @@
 use super::super::*;
 
 pub(in super::super) struct SubmitFrameArgs<'a, 'b> {
+    pub prior: Vec<wgpu::CommandBuffer>,
     pub frame: &'a Frame<'b>,
     pub checks: Option<GpuChecks>,
     pub surface_frame: Option<wgpu::SurfaceTexture>,
@@ -27,6 +28,7 @@ impl Renderer {
             checks,
             surface_frame,
             reconfigure,
+            prior,
             readback,
             target_texture,
             fg_frames,
@@ -108,7 +110,7 @@ impl Renderer {
         // Frame generation presents its own frames (`frame_gen.present` below).
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
-        let (encoder, surface_frame, after) = if readback.is_none()
+        let (encoder, surface_frame, after, prior) = if readback.is_none()
             && frame.pack.frame_timing.is_none()
             && fg_frames.is_none()
             && hdr_readback.is_none()
@@ -137,6 +139,7 @@ impl Renderer {
                 }) as submit::AfterSubmit
             });
             let job = submit::Job {
+                prior,
                 encoder,
                 surface: surface_frame,
                 after,
@@ -152,17 +155,22 @@ impl Renderer {
                     self.shadow_visible = shadow_visible;
                     return Ok(true);
                 }
-                Err(back) => (back.encoder, back.surface, back.after),
+                Err(back) => (back.encoder, back.surface, back.after, back.prior),
             }
         } else {
-            (encoder, surface_frame, None)
+            (encoder, surface_frame, None, prior)
         };
-        let commands = crate::spans::time("encode", || encoder.finish());
+        let commands = crate::spans::time("encode", || {
+            prior
+                .into_iter()
+                .chain([encoder.finish()])
+                .collect::<Vec<_>>()
+        });
         if first_frame {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
-        let submission = crate::spans::time("submit", || self.queue.submit([commands]));
+        let submission = crate::spans::time("submit", || self.queue.submit(commands));
         // The submission is often where a loss shows: no readbacks, screenshot or present
         // after it (the acquired surface texture is dropped undrawn).
         if self.device_lost() {

@@ -84,6 +84,9 @@ libc = { version = "0.2", optional = true }
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "macos"))'.dependencies]
 sunrise-audio-input = { path = "../sunrise-audio-input", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+sunrise-metalfx = { path = "../sunrise-metalfx" }
+
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 

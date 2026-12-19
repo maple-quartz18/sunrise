@@ -566,7 +566,7 @@ fn build_quality(
         },
     )));
 
-    // TAA Upscaling cycle
+    // Upscaling cycle
     let up_slot = controls.len();
     let up_key = match r.upscaling {
         UpscalingMode::Native => "sunrise_video_plus.upscaling.native",
@@ -574,27 +574,32 @@ fn build_quality(
         UpscalingMode::Balanced => "sunrise_video_plus.upscaling.balanced",
         UpscalingMode::Performance => "sunrise_video_plus.upscaling.performance",
         UpscalingMode::UltraPerformance => "sunrise_video_plus.upscaling.ultra_performance",
+        UpscalingMode::MetalFxSpatial => "sunrise_video_plus.upscaling.metalfx_spatial",
     };
     let st = Arc::clone(state);
-    controls.push(Box::new(
-        OptionRowButton::new(
-            rect_for(up_slot),
-            option_label("sunrise_video_plus.upscaling", tr(up_key)),
-            move |host| {
-                let mut c = RenderControlsChange::default();
-                c.upscaling = Some(match r.upscaling {
+    controls.push(Box::new(OptionRowButton::new(
+        rect_for(up_slot),
+        option_label("sunrise_video_plus.upscaling", tr(up_key)),
+        move |host| {
+            let mut c = RenderControlsChange::default();
+            c.upscaling = Some(if r.antialiasing == AntiAliasingMode::Taa {
+                match r.upscaling {
                     UpscalingMode::Native => UpscalingMode::Quality,
                     UpscalingMode::Quality => UpscalingMode::Balanced,
                     UpscalingMode::Balanced => UpscalingMode::Performance,
                     UpscalingMode::Performance => UpscalingMode::UltraPerformance,
-                    UpscalingMode::UltraPerformance => UpscalingMode::Native,
-                });
-                host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
-            },
-        )
-        .active(r.antialiasing == AntiAliasingMode::Taa),
-    ));
+                    UpscalingMode::UltraPerformance => UpscalingMode::MetalFxSpatial,
+                    UpscalingMode::MetalFxSpatial => UpscalingMode::Native,
+                }
+            } else if r.upscaling == UpscalingMode::MetalFxSpatial {
+                UpscalingMode::Native
+            } else {
+                UpscalingMode::MetalFxSpatial
+            });
+            host.apply_render_controls(&c);
+            rebuild_in_place(host, &st);
+        },
+    )));
 
     // Upscaling sharpness
     let sharp_slot = controls.len();
@@ -607,7 +612,11 @@ fn build_quality(
             f64::from(r.upscaling_sharpness),
             tr("sunrise_video_plus.upscaling_sharpness"),
         )
-        .active(r.antialiasing == AntiAliasingMode::Taa && r.upscaling != UpscalingMode::Native)
+        .active(
+            r.antialiasing == AntiAliasingMode::Taa
+                && r.upscaling != UpscalingMode::Native
+                && r.upscaling != UpscalingMode::MetalFxSpatial,
+        )
         .label_format(|val| {
             option_label(
                 "sunrise_video_plus.upscaling_sharpness",

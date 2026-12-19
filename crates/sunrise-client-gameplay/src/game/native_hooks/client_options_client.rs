@@ -250,6 +250,7 @@ impl crate::game::ClientGame<'_> {
             g::Upscaling::Balanced => UpscalingMode::Balanced,
             g::Upscaling::Performance => UpscalingMode::Performance,
             g::Upscaling::UltraPerformance => UpscalingMode::UltraPerformance,
+            g::Upscaling::MetalFxSpatial => UpscalingMode::MetalFxSpatial,
         };
         out.upscaling_sharpness = s.upscaling_sharpness.clamp(0, 100) as u8;
         out.screenshot_quality = s.screenshot_quality.clamp(1, 8) as u8;
@@ -415,6 +416,7 @@ impl crate::game::ClientGame<'_> {
                 UpscalingMode::Balanced => g::Upscaling::Balanced,
                 UpscalingMode::Performance => g::Upscaling::Performance,
                 UpscalingMode::UltraPerformance => g::Upscaling::UltraPerformance,
+                UpscalingMode::MetalFxSpatial => g::Upscaling::MetalFxSpatial,
             };
         }
         if let Some(v) = change.upscaling_sharpness {

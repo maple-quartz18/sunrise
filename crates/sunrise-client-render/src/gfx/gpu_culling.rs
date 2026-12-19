@@ -3376,6 +3376,7 @@ pub(super) mod tests {
                     let after = gpu.submitted().map(|g| Box::new(g) as AfterSubmit);
                     let sent = after.is_some();
                     let job = Job {
+                        prior: Vec::new(),
                         encoder,
                         surface: None,
                         after,

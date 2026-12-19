@@ -6838,7 +6838,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             };
 
             // 1. Plain route, scale 1.0 (world = 64x64, window = 64x64).
-            renderer.set_world_post(1.0, false, false, 1.0, 0.85);
+            renderer.set_world_post(1.0, false, false, 1.0, 0.85, false);
             let (plain_1x, offscreen_plain_1x) = render_frame(&mut renderer, game);
             let plain_1x_info = dump("plain 1.0", &plain_1x, offscreen_plain_1x);
             assert_eq!(
@@ -6852,7 +6852,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             assert_eq!(px(&plain_1x, 1, 62), [255, 255, 0, 255], "{plain_1x_info}");
 
             // 2. Plain route, scale 0.5 (world = 32x32, window = 64x64).
-            renderer.set_world_post(0.5, false, false, 1.0, 0.85);
+            renderer.set_world_post(0.5, false, false, 1.0, 0.85, false);
             let (plain_half, offscreen_plain_half) = render_frame(&mut renderer, game);
             let plain_half_info = dump("plain 0.5", &plain_half, offscreen_plain_half);
             assert_eq!(
@@ -6942,7 +6942,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             );
 
             // 4. Pack route, scale 1.0 (world = 64x64, window = 64x64): the same three bands.
-            renderer.set_world_post(1.0, false, false, 1.0, 0.85);
+            renderer.set_world_post(1.0, false, false, 1.0, 0.85, false);
             let (pack_1x, offscreen_pack_1x) = render_frame(&mut renderer, game);
             let pack_1x_info = dump("pack 1.0", &pack_1x, offscreen_pack_1x);
             assert_eq!(

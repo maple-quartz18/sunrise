@@ -744,8 +744,9 @@ impl Renderer {
         }
         self.frame_gen.on = on;
     }
-    /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
-    /// `sharpness`: how much TAA's upscaled picture is sharpened, 0..=1.
+    /// `upscale`: output pixels per rendered pixel (1: native).
+    /// `spatial`: use MetalFX spatial scaling when the active device supports it.
+    /// `sharpness`: how much the TAA-upscaled picture is sharpened, 0..=1.
     pub fn set_world_post(
         &mut self,
         scale: f32,
@@ -753,13 +754,20 @@ impl Renderer {
         taa: bool,
         upscale: f32,
         sharpness: f32,
+        spatial: bool,
     ) {
         self.world_post.set_sharpness(&self.device, sharpness);
+        let spatial = spatial && self.world_post.supports_spatial_scaling();
+        self.world_post.set_spatial_scaling(spatial);
         let taa = taa && self.world_post.supports_taa();
         self.world_post.scale = scale.clamp(0.25, 2.0);
         self.world_post.antialias = antialias && !taa;
         self.world_post.taa = taa;
-        self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
+        self.world_post.upscale = if taa || spatial {
+            upscale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
     }
     /// The Texture Filtering and Max Anisotropy options (`filtering`: 0 none, 1 RGSS, 2
     /// anisotropic; `bit`: `maxAnisotropyBit`). All take LevelRenderer's chunk layer sampler

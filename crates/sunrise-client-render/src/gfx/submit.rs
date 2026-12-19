@@ -28,6 +28,8 @@ pub type AfterSubmit = Box<dyn FnOnce() + Send>;
 
 /// A frame for the submit thread: its commands and, in a window, the surface to present.
 pub struct Job {
+    /// Native interop submissions that precede the final frame encoder.
+    pub prior: Vec<wgpu::CommandBuffer>,
     pub encoder: wgpu::CommandEncoder,
     pub surface: Option<wgpu::SurfaceTexture>,
     pub after: Option<AfterSubmit>,
@@ -79,8 +81,12 @@ impl Queue {
             .name("Render submit".into())
             .spawn(move || {
                 for job in job_rx {
-                    let commands = job.encoder.finish();
-                    let submission = queue.submit([commands]);
+                    let commands = job
+                        .prior
+                        .into_iter()
+                        .chain([job.encoder.finish()])
+                        .collect::<Vec<_>>();
+                    let submission = queue.submit(commands);
                     let lost = || {
                         job.lost
                             .as_ref()
@@ -232,6 +238,7 @@ mod tests {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&source, 0, &copy, 0, 4);
             let job = Job {
+                prior: Vec::new(),
                 encoder,
                 surface: None,
                 after: None,

@@ -34,6 +34,8 @@ pub enum UpscalingMode {
     Performance,
     /// Ultra Performance tier.
     UltraPerformance,
+    /// MetalFX spatial upscaling (2x), independent of temporal history.
+    MetalFxSpatial,
 }
 
 /// Frame interpolation mode.

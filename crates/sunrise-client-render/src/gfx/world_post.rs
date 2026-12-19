@@ -29,6 +29,11 @@ struct WorldTarget {
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
     taa: Option<History>,
+    spatial_requested: bool,
+    #[cfg(target_os = "macos")]
+    spatial: Option<sunrise_metalfx::SpatialScaler>,
+    #[cfg(target_os = "macos")]
+    spatial_group: Option<wgpu::BindGroup>,
 }
 
 /// TAA's two history textures at the output size (the world's, times the upscale), written
@@ -161,6 +166,10 @@ pub struct Post {
     pub upscale: f32,
     /// TAA runs this frame (`jitter`): not on the title screen or under a shader pack.
     taa_on: bool,
+    /// MetalFX spatial scaling is selected for this frame and is supported by the device.
+    spatial_on: bool,
+    spatial_supported: bool,
+    spatial_unavailable_reported: bool,
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
@@ -173,6 +182,10 @@ pub struct Post {
 
 impl Post {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        #[cfg(target_os = "macos")]
+        let spatial_supported = sunrise_metalfx::SpatialScaler::supports(device, format);
+        #[cfg(not(target_os = "macos"))]
+        let spatial_supported = false;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Sunrise post"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../world_post.wgsl").into()),
@@ -343,6 +356,9 @@ impl Post {
             taa: false,
             upscale: 1.0,
             taa_on: false,
+            spatial_on: false,
+            spatial_supported,
+            spatial_unavailable_reported: false,
             target: None,
             taa_resources,
             taa_frame: 0,
@@ -378,9 +394,33 @@ impl Post {
         self.taa_resources.is_some()
     }
 
+    /// Whether native MetalFX spatial scaling is supported by the active renderer.
+    pub fn supports_spatial_scaling(&self) -> bool {
+        self.spatial_supported
+    }
+
+    /// Selects MetalFX spatial scaling when the active device supports it.
+    pub fn set_spatial_scaling(&mut self, enabled: bool) {
+        if enabled && !self.spatial_supported && !self.spatial_unavailable_reported {
+            log::warn!(
+                "Sunrise renderer: MetalFX spatial scaling is unavailable for this graphics device or frame format"
+            );
+            self.spatial_unavailable_reported = true;
+        }
+        let enabled = enabled && self.spatial_supported;
+        if self.spatial_on != enabled {
+            self.taa_previous = None;
+            self.spatial_on = enabled;
+        }
+    }
+
     /// The world's rendered size and the size it is shown at (TAA's history).
     fn sizes(&self, window: [u32; 2]) -> ([u32; 2], [u32; 2]) {
-        let upscale = if self.taa_on { self.upscale } else { 1.0 };
+        let upscale = if self.taa_on || self.spatial_on {
+            self.upscale
+        } else {
+            1.0
+        };
         Self::sizes_with_upscale(window, self.scale, upscale)
     }
 
@@ -401,7 +441,7 @@ impl Post {
     /// world's projection (identity while `on` is false); `view_proj` is the unjittered
     /// projection, relative to `camera`. Call it before `prepare`, once per frame.
     pub fn jitter(&mut self, window: [u32; 2], on: bool, view_proj: Mat4, camera: DVec3) -> Mat4 {
-        self.taa_on = on && self.taa && self.taa_resources.is_some();
+        self.taa_on = on && self.taa && self.taa_resources.is_some() && !self.spatial_on;
         if !self.taa_on {
             self.taa_previous = None;
             return Mat4::IDENTITY;
@@ -465,11 +505,11 @@ impl Post {
         loop {
             let (size, output) = self.sizes(window);
             let history_size = self.taa_on.then_some(output);
-            if self
-                .target
-                .as_ref()
-                .is_some_and(|t| t.size == size && t.taa.as_ref().map(|h| h.size) == history_size)
-            {
+            if self.target.as_ref().is_some_and(|t| {
+                t.size == size
+                    && t.taa.as_ref().map(|h| h.size) == history_size
+                    && t.spatial_requested == self.spatial_on
+            }) {
                 break;
             }
             self.target = None;
@@ -477,9 +517,19 @@ impl Post {
             // that failed is invalid, so its view fails validation too: catch that as well.
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let target = self.build_target(device, size, history_size);
+            let target = self.build_target(device, size, output, history_size);
             let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
             if error.is_none() {
+                #[cfg(target_os = "macos")]
+                if self.spatial_on && target.spatial.is_none() {
+                    log::warn!(
+                        "Sunrise renderer: MetalFX spatial scaler creation failed; falling back to the existing TAA or native-resolution path"
+                    );
+                    self.spatial_supported = false;
+                    self.spatial_on = false;
+                    self.target = None;
+                    continue;
+                }
                 // New textures: no history yet.
                 self.taa_this_frame.jitter[2] = 1.0;
                 self.target = Some(target);
@@ -516,6 +566,7 @@ impl Post {
         &self,
         device: &wgpu::Device,
         size: [u32; 2],
+        output_size: [u32; 2],
         history_size: Option<[u32; 2]>,
     ) -> WorldTarget {
         {
@@ -540,8 +591,8 @@ impl Post {
             let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
-            let color = make_tex("Scaled world", size, self.format, sampled)
-                .create_view(&Default::default());
+            let color_texture = make_tex("Scaled world", size, self.format, sampled);
+            let color = color_texture.create_view(&Default::default());
             // TEXTURE_BINDING: occlusion culling and TAA read it.
             let depth = make_tex(
                 "Scaled world depth",
@@ -593,12 +644,28 @@ impl Post {
                     show,
                 })
             });
+            #[cfg(target_os = "macos")]
+            let (spatial, spatial_group) = if self.spatial_on {
+                let spatial =
+                    sunrise_metalfx::SpatialScaler::new(device, &color_texture, output_size).ok();
+                let group = spatial
+                    .as_ref()
+                    .map(|scaler| self.bind(device, scaler.output_view()));
+                (spatial, group)
+            } else {
+                (None, None)
+            };
             WorldTarget {
                 size,
                 color,
                 depth,
                 group,
                 taa,
+                spatial_requested: self.spatial_on,
+                #[cfg(target_os = "macos")]
+                spatial,
+                #[cfg(target_os = "macos")]
+                spatial_group,
             }
         }
     }
@@ -621,6 +688,60 @@ impl Post {
     /// The size of the world's own target, when it has one.
     pub fn size(&self) -> Option<[u32; 2]> {
         self.target.as_ref().map(|t| t.size)
+    }
+
+    /// Records the one-time output clear before MetalFX takes ownership of a fresh encoder.
+    #[cfg(target_os = "macos")]
+    pub fn prepare_spatial(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        if !self.spatial_on {
+            return false;
+        }
+        let Some(scaler) = self
+            .target
+            .as_ref()
+            .and_then(|target| target.spatial.as_ref())
+        else {
+            return false;
+        };
+        scaler.prepare_output(encoder);
+        true
+    }
+
+    /// Encodes MetalFX in a fresh native encoder and returns its output for the next pass.
+    /// The caller must finish this encoder immediately after this call.
+    #[cfg(target_os = "macos")]
+    pub fn encode_spatial(&self, encoder: &mut wgpu::CommandEncoder) -> Option<&wgpu::BindGroup> {
+        if !self.spatial_on {
+            return None;
+        }
+        let target = self.target.as_ref()?;
+        let scaler = target.spatial.as_ref()?;
+        match scaler.encode(encoder) {
+            Ok(()) => Some(target.spatial_group.as_ref().expect("scaler output group")),
+            Err(error) => {
+                log::warn!(
+                    "Sunrise renderer: MetalFX spatial encode failed ({error}); showing the unscaled world this frame"
+                );
+                Some(&target.group)
+            }
+        }
+    }
+
+    /// Composites the spatial result from the continuation encoder after the scaler submission.
+    #[cfg(target_os = "macos")]
+    pub fn finish_spatial(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        group: &wgpu::BindGroup,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        let pipeline = if self.antialias {
+            &self.fxaa
+        } else {
+            &self.copy
+        };
+        self.draw_onto(encoder, screen, group, pipeline, timing);
     }
 
     /// Bindings that copy (or anti-alias) `view` onto the screen in `finish_with`.

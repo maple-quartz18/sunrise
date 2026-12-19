@@ -4893,6 +4893,7 @@ dependencies = [
  "sunrise-items",
  "sunrise-java-properties",
  "sunrise-level",
+ "sunrise-metalfx",
  "sunrise-mod-api",
  "sunrise-mod-api-macros",
  "sunrise-mod-package",
