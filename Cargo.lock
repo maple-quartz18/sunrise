@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "metal-rust"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=3c672a8df96635d3f8aa51969b11bec47b2ac9f7#3c672a8df96635d3f8aa51969b11bec47b2ac9f7"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=78470112b7cf7b58fa3b13633a703dfe7cc0993e#78470112b7cf7b58fa3b13633a703dfe7cc0993e"
 dependencies = [
  "metal-rust-ffi",
  "raw-window-handle",
@@ -2404,7 +2404,7 @@ dependencies = [
 [[package]]
 name = "metal-rust-ffi"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=3c672a8df96635d3f8aa51969b11bec47b2ac9f7#3c672a8df96635d3f8aa51969b11bec47b2ac9f7"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=78470112b7cf7b58fa3b13633a703dfe7cc0993e#78470112b7cf7b58fa3b13633a703dfe7cc0993e"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -5266,6 +5266,14 @@ name = "sunrise-mcp"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "sunrise-metalfx"
+version = "0.1.0"
+dependencies = [
+ "metal-rust-ffi",
+ "wgpu",
 ]
 
 [[package]]

@@ -12,7 +12,12 @@ checks = {
     ],
     "third_party/wgpu-hal/src/metal/mod.rs": [
         "cmd_buffer.raw.commit()",
-        "command_buffer.presentDrawable(&texture.drawable)",
+        # Keep both paths visible: Metal-Rust's Metal 4 queue presents ordinary
+        # drawables when available; the legacy MTLCommandBuffer path remains the
+        # fallback (and is still required for transaction-coordinated presents).
+        "metal_rust::metal4::CommandQueue::from_ffi_queue(raw_queue)",
+        "drawable.present()",
+        "command_buffer.presentDrawable(&ProtocolObject::<dyn MTLDrawable>::from_ref(",
     ],
     "third_party/wgpu-hal/src/metal/adapter.rs": ["MTLGPUFamily::Metal4"],
     "crates/sunrise-mod-render/src/render/metal.rs": [

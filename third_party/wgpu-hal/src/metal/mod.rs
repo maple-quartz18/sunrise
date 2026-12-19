@@ -43,6 +43,7 @@ use objc2::{
     available,
     rc::{autoreleasepool, Retained},
     runtime::ProtocolObject,
+    Message,
 };
 use objc2_foundation::ns_string;
 use objc2_metal::{
@@ -51,11 +52,11 @@ use objc2_metal::{
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
     MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
-    MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResource,
-    MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
-    MTLTriangleFillMode, MTLWinding,
+    MTL4CommandQueue, MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages,
+    MTLResource, MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture,
+    MTLTextureType, MTLTriangleFillMode, MTLWinding,
 };
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 #[derive(Clone, Debug)]
@@ -480,9 +481,11 @@ impl Queue {
         raw: Retained<ProtocolObject<dyn MTLCommandQueue>>,
         timestamp_period: f32,
     ) -> Self {
+        let metal4 = Metal4Interop::new(&raw.device());
         Self {
             shared: Arc::new(QueueShared {
                 raw,
+                metal4,
                 command_buffer_created_not_submitted: atomic::AtomicUsize::new(0),
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
@@ -621,6 +624,10 @@ struct Relay {
 #[derive(Debug)]
 pub struct QueueShared {
     raw: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    // MTL4 queue presentation can wait for the final legacy wgpu render
+    // submission through this shared event. The actual draw commands remain
+    // encoded by the existing MTL3 backend until those encoders are migrated.
+    metal4: Option<Metal4Interop>,
     // Tracks command buffers created via `CommandEncoder::begin_encoding` that
     // have not yet been submitted or discarded. Used to proactively fail
     // before hitting Metal's `maxCommandBufferCount`.
@@ -632,6 +639,79 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
+}
+
+struct Metal4Interop {
+    raw_queue: Retained<ProtocolObject<dyn MTL4CommandQueue>>,
+    raw_event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+    next_value: atomic::AtomicU64,
+}
+
+impl fmt::Debug for Metal4Interop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Metal4Interop")
+            .field("next_value", &self.next_value.load(atomic::Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Metal4Interop {
+    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Option<Self> {
+        // SAFETY: `device` is the live retained device owned by this HAL adapter;
+        // Metal-Rust retains that exact object and keeps its thread-bound wrapper local.
+        let ffi_device = unsafe { metal_rust_ffi::Device::from_mtl_device(device) };
+        let metal_device = metal_rust::Device::from_ffi_device(ffi_device);
+        let queue = match metal_device.new_mtl4_command_queue() {
+            Ok(queue) => queue,
+            Err(error) => {
+                log::debug!("Metal 4 presentation unavailable: {error}");
+                return None;
+            }
+        };
+        // SAFETY: the safe Metal-Rust queue facade owns a typed MTL4 queue;
+        // retain that same object for QueueShared's Send + Sync contract.
+        let raw_queue = unsafe {
+            queue
+                .into_ffi()
+                .as_mtl4_command_queue()
+        }
+        .retain();
+        let shared_event = match metal_device.new_shared_event() {
+            Ok(event) => event,
+            Err(error) => {
+                log::debug!("Metal 4 presentation event unavailable: {error}");
+                return None;
+            }
+        };
+        let shared_event = shared_event.into_ffi();
+        // SAFETY: the FFI wrapper owns this MTLSharedEvent and the retained
+        // reference stored here is used only for legacy-queue signal encoding.
+        let raw_event = unsafe { shared_event.as_mtl_shared_event() }.retain();
+        Some(Self {
+            raw_queue,
+            raw_event,
+            next_value: atomic::AtomicU64::new(1),
+        })
+    }
+
+    fn next_event_value(&self) -> Option<u64> {
+        loop {
+            let value = self.next_value.load(atomic::Ordering::Relaxed);
+            let next = value.checked_add(1)?;
+            if self
+                .next_value
+                .compare_exchange_weak(
+                    value,
+                    next,
+                    atomic::Ordering::AcqRel,
+                    atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Some(value);
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -657,8 +737,9 @@ pub struct SurfaceTexture {
     texture: Texture,
     // Useful for UI-intensive applications that are sensitive to
     // window resizing.
-    drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
+    drawable: Retained<ProtocolObject<dyn CAMetalDrawable>>,
     present_with_transaction: bool,
+    present_after_value: atomic::AtomicU64,
 }
 
 impl crate::DynSurfaceTexture for SurfaceTexture {}
@@ -684,7 +765,7 @@ impl crate::Queue for Queue {
     unsafe fn submit(
         &self,
         command_buffers: &[&CommandBuffer],
-        _surface_textures: &[&SurfaceTexture],
+        surface_textures: &[&SurfaceTexture],
         (signal_fence, signal_value): (&Fence, crate::FenceValue),
     ) -> Result<(), crate::DeviceError> {
         autoreleasepool(|_| {
@@ -777,6 +858,24 @@ impl crate::Queue for Queue {
                     }
                 }
 
+                // Publish the completed legacy render work to the Metal 4
+                // presentation queue. HAL requires submissions and present
+                // calls on this queue to be externally synchronized, so the
+                // event value follows the same submission order.
+                if !surface_textures.is_empty() {
+                    if let Some(metal4) = &self.shared.metal4 {
+                        let value = metal4
+                            .next_event_value()
+                            .ok_or(crate::DeviceError::Lost)?;
+                        raw.encodeSignalEvent_value(metal4.raw_event.as_ref(), value);
+                        for surface_texture in surface_textures {
+                            surface_texture
+                                .present_after_value
+                                .store(value, atomic::Ordering::Release);
+                        }
+                    }
+                }
+
                 // only return an extra one if it's extra
                 match command_buffers.last() {
                     Some(_) => None,
@@ -808,6 +907,51 @@ impl crate::Queue for Queue {
         texture: SurfaceTexture,
     ) -> Result<(), crate::SurfaceError> {
         autoreleasepool(|_| {
+            if !texture.present_with_transaction {
+                if let Some(metal4) = &self.shared.metal4 {
+                    // SAFETY: `SurfaceTexture` owns the live drawable acquired
+                    // from this CAMetalLayer and presentation is coordinated here.
+                    let raw_drawable = unsafe {
+                        metal_rust_ffi::Drawable::from_retained_cametal_drawable(
+                            texture.drawable.clone(),
+                        )
+                    };
+                    let drawable = metal_rust::Drawable::from_ffi_drawable(raw_drawable);
+                    // SAFETY: the retained queue/event were created for this
+                    // HAL device and imported through the audited FFI boundary.
+                    let raw_queue = unsafe {
+                        metal_rust_ffi::Metal4CommandQueue::from_retained_mtl4_command_queue(
+                            metal4.raw_queue.clone(),
+                        )
+                    };
+                    let queue = metal_rust::metal4::CommandQueue::from_ffi_queue(raw_queue);
+                    // SAFETY: this retained event is the same MTLSharedEvent
+                    // signaled by the legacy wgpu command buffer above.
+                    let raw_event = unsafe {
+                        metal_rust_ffi::__private::objects::metal::SharedEvent::from_retained_mtl_shared_event(
+                            metal4.raw_event.clone(),
+                        )
+                    };
+                    let event = metal_rust::metal::Event::from_ffi_event(raw_event.as_event());
+                    let value = texture.present_after_value.load(atomic::Ordering::Acquire);
+                    if value != 0 {
+                        queue
+                            .wait_for_event(&event, value)
+                            .map_err(|_| crate::SurfaceError::Other("Metal 4 event wait failed"))?;
+                    }
+                    queue
+                        .wait_for_drawable(&drawable)
+                        .map_err(|_| crate::SurfaceError::Other("Metal 4 drawable wait failed"))?;
+                    queue
+                        .signal_drawable(&drawable)
+                        .map_err(|_| crate::SurfaceError::Other("Metal 4 drawable signal failed"))?;
+                    drawable
+                        .present()
+                        .map_err(|_| crate::SurfaceError::Other("Metal 4 drawable presentation failed"))?;
+                    return Ok::<(), crate::SurfaceError>(());
+                }
+            }
+
             // We do not bother adjusting `command_buffer_created_not_submitted`
             // because we immediately commit this buffer.
             let command_buffer = self.shared.raw.commandBuffer().unwrap();
@@ -815,7 +959,9 @@ impl crate::Queue for Queue {
 
             // https://developer.apple.com/documentation/quartzcore/cametallayer/1478157-presentswithtransaction?language=objc
             if !texture.present_with_transaction {
-                command_buffer.presentDrawable(&texture.drawable);
+                command_buffer.presentDrawable(&ProtocolObject::<dyn MTLDrawable>::from_ref(
+                    &*texture.drawable,
+                ));
             }
 
             command_buffer.commit();
@@ -824,7 +970,8 @@ impl crate::Queue for Queue {
                 command_buffer.waitUntilScheduled();
                 texture.drawable.present();
             }
-        });
+            Ok::<(), crate::SurfaceError>(())
+        })?;
         Ok(())
     }
 

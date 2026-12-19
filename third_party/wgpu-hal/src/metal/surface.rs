@@ -1,11 +1,11 @@
 use std::sync::LazyLock;
 
 use alloc::borrow::ToOwned as _;
+use core::sync::atomic;
 
 use objc2::{
     available,
     rc::{autoreleasepool, Retained},
-    runtime::ProtocolObject,
     ClassType, Message,
 };
 use objc2_core_foundation::{CFString, CGSize};
@@ -398,8 +398,9 @@ impl crate::Surface for super::Surface {
                 },
                 _drop_guard: None,
             },
-            drawable: ProtocolObject::from_retained(drawable),
+            drawable,
             present_with_transaction: render_layer.presentsWithTransaction(),
+            present_after_value: atomic::AtomicU64::new(0),
         };
 
         Ok(crate::AcquiredSurfaceTexture {

@@ -545,6 +545,53 @@ impl super::Device {
     pub fn metal_rust_facade_device(&self) -> metal_rust::Device {
         metal_rust::Device::from_ffi_device(self.metal_rust_device())
     }
+
+    /// Wraps a resource from this HAL device for the audited Metal-Rust bridge.
+    ///
+    /// The returned wrapper retains the same native buffer. It does not add a
+    /// GPU dependency; callers must order Metal 4 work after the wgpu producer
+    /// and before any later wgpu use.
+    ///
+    /// # Safety
+    ///
+    /// `buffer` must have been created by this device's native `MTLDevice`.
+    /// Keep its owning wgpu buffer alive until all Metal 4 work using the
+    /// imported allocation has completed; retaining the Objective-C object
+    /// does not preserve wgpu's resource lifetime contract.
+    /// The caller must order Metal 4 work after wgpu producers and before every
+    /// later wgpu read or write of the same allocation.
+    pub unsafe fn metal_rust_buffer(
+        &self,
+        buffer: &super::Buffer,
+    ) -> Result<metal_rust::Buffer, metal_rust_ffi::Error> {
+        // SAFETY: `buffer` is owned by this HAL and uses its adapter's native
+        // device. The returned wrapper retains the exact MTLBuffer; callers
+        // keep this local wrapper on the recording thread and synchronize GPU
+        // access through the shared event before use.
+        let imported = unsafe { metal_rust_ffi::Buffer::from_mtl_buffer(&buffer.raw) }?;
+        Ok(metal_rust::Buffer::from_ffi_buffer(imported))
+    }
+
+    /// Wraps a pipeline from this HAL device for Metal 4 render encoding.
+    ///
+    /// # Safety
+    ///
+    /// `pipeline` must have been created by this device's native `MTLDevice`.
+    /// The caller must preserve render-pass compatibility and synchronize all
+    /// GPU use of the pipeline's resources.
+    pub unsafe fn metal_rust_render_pipeline(
+        &self,
+        pipeline: &super::RenderPipeline,
+    ) -> metal_rust::RenderPipelineState {
+        // SAFETY: HAL created this pipeline from this adapter's native device.
+        // The Metal-Rust wrapper retains the exact MTLRenderPipelineState; the
+        // command path must still preserve attachment compatibility and GPU
+        // ordering.
+        let imported = unsafe {
+            metal_rust_ffi::RenderPipelineState::from_mtl_render_pipeline_state(&pipeline.raw)
+        };
+        metal_rust::RenderPipelineState::from_ffi_render_pipeline_state(imported)
+    }
 }
 
 impl crate::Device for super::Device {

@@ -157,6 +157,33 @@ impl super::CommandEncoder {
         self.raw_cmd_buf.as_deref()
     }
 
+    /// Encodes MetalFX spatial scaling into this wgpu command buffer.
+    ///
+    /// The scaler must use this device's resources. No render, compute, blit, or
+    /// acceleration-structure encoder may be active when this is called. The effect
+    /// is appended to the same Metal submission, preserving its order with adjacent
+    /// wgpu passes.
+    pub fn encode_metal_fx_spatial_scaler(
+        &mut self,
+        scaler: &metal_rust_ffi::SpatialScaler,
+    ) -> bool {
+        if self.raw_cmd_buf.is_none()
+            || self.state.render.is_some()
+            || self.state.compute.is_some()
+            || self.state.blit.is_some()
+            || self.state.acceleration_structure_builder.is_some()
+        {
+            return false;
+        }
+        let command_buffer = self.raw_cmd_buf.as_ref().unwrap();
+        // SAFETY: this encoder owns a live, uncommitted MTLCommandBuffer on the
+        // device that created the HAL. The state checks above guarantee no active
+        // native encoder. The scaler and texture device identities are established
+        // by the caller when the scaler is created from this HAL device.
+        unsafe { scaler.encode_into_mtl_command_buffer(command_buffer) };
+        true
+    }
+
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
         if self.state.blit.is_none() {
             self.leave_acceleration_structure_builder();
