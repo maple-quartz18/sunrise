@@ -12,6 +12,25 @@ pub mod metal4_terrain;
 pub mod motion_conversion;
 pub mod spatial4;
 
+/// Check MetalFX's runtime texture requirements before assigning a native texture.
+fn validate_native_texture(
+    texture: &metal_rust::Texture,
+    required: usize,
+    label: &str,
+    private: bool,
+) -> Result<(), String> {
+    let actual = texture.usage().as_raw();
+    if actual & required != required {
+        return Err(format!(
+            "MetalFX {label} usage {actual:#x} lacks required bits {required:#x}"
+        ));
+    }
+    if private && texture.storage_mode() != metal_rust::StorageMode::Private {
+        return Err(format!("MetalFX {label} must use private storage"));
+    }
+    Ok(())
+}
+
 /// A MetalFX spatial scaler bound to one wgpu Metal device and a pair of textures.
 pub struct SpatialScaler {
     scaler: spatial4::Spatial4,
@@ -46,6 +65,21 @@ impl SpatialScaler {
         if input_size.contains(&0) || output_size.contains(&0) {
             return Err("MetalFX dimensions must be non-zero".to_owned());
         }
+        // sRGB textures cannot be storage bindings, and BGRA8 storage is an
+        // optional device feature. MetalFX's native usage check below decides
+        // whether the flags available for this format satisfy the effect.
+        let storage_supported = match input.format() {
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float => true,
+            wgpu::TextureFormat::Bgra8Unorm => device
+                .features()
+                .contains(wgpu::Features::BGRA8UNORM_STORAGE),
+            _ => false,
+        };
+        let storage = if storage_supported {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            wgpu::TextureUsages::empty()
+        };
         let output = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Sunrise MetalFX spatial output"),
             size: wgpu::Extent3d {
@@ -58,8 +92,8 @@ impl SpatialScaler {
             dimension: wgpu::TextureDimension::D2,
             format: input.format(),
             usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | storage,
             view_formats: &[],
         });
 
@@ -158,5 +192,26 @@ mod spatial_interop_tests {
         });
         assert!(SpatialScaler::supports(&device, input.format()));
         SpatialScaler::new(&device, &input, [128, 128]).expect("spatial scaler creation");
+        for format in [
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureFormat::Bgra8Unorm,
+        ] {
+            let input = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            SpatialScaler::new(&device, &input, [128, 128]).expect("8-bit spatial scaler creation");
+        }
     }
 }

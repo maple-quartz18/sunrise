@@ -71,6 +71,7 @@ pub struct Interpolator {
     input_size: [u32; 2],
     output_size: [u32; 2],
     color_format: wgpu::TextureFormat,
+    required_usage: [usize; 5],
 }
 
 struct InterpolationSlot {
@@ -221,6 +222,14 @@ impl Interpolator {
         let effect = desc
             .new_frame_interpolator(&native, &compiler)
             .map_err(map)?;
+        let color_usage = effect.color_texture_usage().map_err(map)?.as_raw();
+        let required_usage = [
+            color_usage,
+            color_usage,
+            effect.depth_texture_usage().map_err(map)?.as_raw(),
+            effect.motion_texture_usage().map_err(map)?.as_raw(),
+            effect.output_texture_usage().map_err(map)?.as_raw(),
+        ];
         let queue = native.new_mtl4_command_queue().map_err(map)?;
         let make_slot = || -> Result<InterpolationSlot, String> {
             let allocator = native.new_mtl4_command_allocator().map_err(map)?;
@@ -249,6 +258,7 @@ impl Interpolator {
             input_size,
             output_size,
             color_format,
+            required_usage,
         })
     }
 
@@ -322,6 +332,7 @@ impl Interpolator {
             };
             if texture.width() != size[0]
                 || texture.height() != size[1]
+                || texture.dimension() != wgpu::TextureDimension::D2
                 || texture.format() != format
                 || texture.sample_count() != 1
                 || texture.depth_or_array_layers() != 1
@@ -395,8 +406,9 @@ impl Interpolator {
     ///
     /// # Safety
     /// All textures must belong to this device, match the descriptor's formats
-    /// and dimensions, be initialized, and remain exclusively accessible for
-    /// this call. The caller must wait for all wgpu producers before calling,
+    /// and dimensions, and remain exclusively accessible for this call. Inputs
+    /// must be initialized; the output must use private Metal storage. The caller
+    /// must wait for all wgpu producers before calling,
     /// and must not submit consumers until it returns. Output must not alias an
     /// input. The motion/depth conventions must match the effect configuration.
     /// Returns `true` only after two prior frames have seeded effect history.
@@ -415,6 +427,18 @@ impl Interpolator {
         let err = |e: metal_rust::Error| e.to_string();
         if self.poisoned {
             return Err("MetalFX queue requires recreation after an earlier error".into());
+        }
+        for (index, (label, texture)) in [
+            ("previous color", frame.previous),
+            ("current color", frame.current),
+            ("depth", frame.depth),
+            ("motion", frame.motion),
+            ("interpolated output", frame.output),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            super::validate_native_texture(texture, self.required_usage[index], label, index == 4)?;
         }
         // The allocator and residency set cannot be reused until the preceding
         // submission completes. A dropped interpolator waits in Pending's Drop.
@@ -720,6 +744,13 @@ mod tests {
         .expect("SDR interpolator creation");
         let mut interpolator =
             Interpolator::new(&device, [128, 128]).expect("MetalFX interpolator creation");
+        eprintln!(
+            "MetalFX required usage color={} depth={} motion={} output={}",
+            interpolator.effect.color_texture_usage().unwrap().as_raw(),
+            interpolator.effect.depth_texture_usage().unwrap().as_raw(),
+            interpolator.effect.motion_texture_usage().unwrap().as_raw(),
+            interpolator.effect.output_texture_usage().unwrap().as_raw()
+        );
         let native = &interpolator.device;
         let usage = TextureUsage::SHADER_READ
             .union(TextureUsage::SHADER_WRITE)
@@ -736,7 +767,18 @@ mod tests {
         let current = make(PixelFormat::RGBA16_FLOAT);
         let depth = make(PixelFormat::PixelFormatR32Float);
         let motion = make(PixelFormat::RG16_FLOAT);
-        let output = make(PixelFormat::RGBA16_FLOAT);
+        let output = native
+            .new_texture(
+                &TextureDescriptor::new_2d(
+                    PixelFormat::RGBA16_FLOAT,
+                    128,
+                    128,
+                    ResourceOptions::PRIVATE,
+                    usage,
+                )
+                .unwrap(),
+            )
+            .unwrap();
         let region = Region::new_2d(0, 0, 128, 128);
         let moving_bar = |left: usize| {
             let mut color = vec![0u8; 128 * 128 * 8];
@@ -778,8 +820,9 @@ mod tests {
         motion.replace_region_2d(region, 0, &mv, 128 * 4).unwrap();
         // The reference waits for two history frames before presenting output.
         for (index, color) in [&previous, &previous, &current].into_iter().enumerate() {
-            // SAFETY: every texture is initialized on the CPU, belongs to this
-            // device and is only accessed here until the queue wait completes.
+            // SAFETY: inputs were initialized on the CPU; the private output
+            // and all inputs belong to this device and are exclusively accessed
+            // until the queue wait completes.
             let ready = unsafe {
                 interpolator.interpolate_and_wait(Frame {
                     previous: &previous,

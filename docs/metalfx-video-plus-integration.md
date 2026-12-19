@@ -39,6 +39,11 @@ resource tracker aware of reuse; Metal-Rust retains native resources through the
 work. Two allocator slots allow up to two native submissions in flight, with bounded waiting
 when neither slot is available.
 
+Before assigning textures, both effects check the actual native usage flags
+against the requirements reported by that effect. Output textures must also use
+private Metal storage. The bridge validates 2D, single-sample, single-layer and
+single-mip layouts before passing wgpu textures to MetalFX.
+
 The interpolator receives full-size scene colors, render-size reversed-Z depth, and
 render-size motion vectors converted from Sunrise's previous-minus-current UV
 vectors to pixels. The vectors include tracked entity motion where available and

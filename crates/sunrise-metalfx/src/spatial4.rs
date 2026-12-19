@@ -29,6 +29,12 @@ impl Spatial4 {
             || output.height() == 0
             || input.format() != output.format()
             || input == output
+            || [input, output].iter().any(|texture| {
+                texture.dimension() != wgpu::TextureDimension::D2
+                    || texture.depth_or_array_layers() != 1
+                    || texture.mip_level_count() != 1
+                    || texture.sample_count() != 1
+            })
         {
             return Err("incompatible spatial scaler textures".into());
         }
@@ -70,6 +76,18 @@ impl Spatial4 {
         let scaler = descriptor
             .new_mtl4_scaler(&native, &compiler)
             .map_err(err)?;
+        super::validate_native_texture(
+            &input,
+            scaler.color_texture_usage().map_err(err)?.as_raw(),
+            "spatial input",
+            false,
+        )?;
+        super::validate_native_texture(
+            &output,
+            scaler.output_texture_usage().map_err(err)?.as_raw(),
+            "spatial output",
+            true,
+        )?;
         scaler
             .set_input_content_width(input_view.texture().width() as usize)
             .map_err(err)?;
@@ -190,7 +208,7 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let texture = |size| {
+        let texture = |size, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d {
@@ -201,82 +219,102 @@ mod tests {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
         };
-        let input = texture(64);
-        let output = texture(128);
-        let scaler = super::Spatial4::new(&device, &input, &output).unwrap();
-        // SAFETY: this queue and scaler were created from the same device.
-        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-        hal_queue.enable_strict_event_sync().unwrap();
-        drop(hal_queue);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for (texture, color) in [(&input, wgpu::Color::RED), (&output, wgpu::Color::BLACK)] {
-            let view = texture.create_view(&Default::default());
-            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(color),
-                        store: wgpu::StoreOp::Store,
+        for (format, bytes_per_pixel) in [
+            (wgpu::TextureFormat::Rgba16Float, 8_u32),
+            (wgpu::TextureFormat::Rgba8UnormSrgb, 4),
+            (wgpu::TextureFormat::Bgra8Unorm, 4),
+        ] {
+            let input = texture(64, format);
+            let output = texture(128, format);
+            let scaler = super::Spatial4::new(&device, &input, &output).unwrap();
+            // SAFETY: this queue and scaler were created from the same device.
+            let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+            hal_queue.enable_strict_event_sync().unwrap();
+            drop(hal_queue);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for (texture, color) in [(&input, wgpu::Color::RED), (&output, wgpu::Color::BLACK)] {
+                let view = texture.create_view(&Default::default());
+                drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                }));
+            }
+            let index = queue.submit([encoder.finish()]);
+            // SAFETY: the producer owns both textures, and the consumer below is
+            // submitted with the returned event before any subsequent access.
+            let completion = unsafe { scaler.scale_async(&device, index) }.unwrap();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(128 * 128 * bytes_per_pixel),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                output.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(128 * bytes_per_pixel),
+                        rows_per_image: Some(128),
                     },
-                })],
-                ..Default::default()
-            }));
-        }
-        let index = queue.submit([encoder.finish()]);
-        // SAFETY: the producer owns both textures, and the consumer below is
-        // submitted with the returned event before any subsequent access.
-        let completion = unsafe { scaler.scale_async(&device, index) }.unwrap();
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 128 * 128 * 8,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(128 * 8),
-                    rows_per_image: Some(128),
                 },
-            },
-            output.size(),
-        );
-        // SAFETY: strict gates were enabled before this encoder was created.
-        let index = unsafe { completion.submit(&queue, vec![encoder.finish()]) }.unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: None,
-            })
-            .unwrap();
-        rx.recv().unwrap().unwrap();
-        let data = buffer.slice(..).get_mapped_range().unwrap();
-        let center = (64 * 128 + 64) * 8;
-        let red = u16::from_le_bytes([data[center], data[center + 1]]);
-        let green = u16::from_le_bytes([data[center + 2], data[center + 3]]);
-        assert!(
-            (0x3bf0..=0x3c10).contains(&red),
-            "scaled red channel: {red:#x}"
-        );
-        assert!(green < 0x2000, "scaled green channel: {green:#x}");
-        drop(data);
-        buffer.unmap();
+                output.size(),
+            );
+            // SAFETY: strict gates were enabled before this encoder was created.
+            let index = unsafe { completion.submit(&queue, vec![encoder.finish()]) }.unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(index),
+                    timeout: None,
+                })
+                .unwrap();
+            rx.recv().unwrap().unwrap();
+            let data = buffer.slice(..).get_mapped_range().unwrap();
+            let center = (64 * 128 + 64) * bytes_per_pixel as usize;
+            if format == wgpu::TextureFormat::Rgba16Float {
+                let red = u16::from_le_bytes([data[center], data[center + 1]]);
+                let green = u16::from_le_bytes([data[center + 2], data[center + 3]]);
+                assert!(
+                    (0x3bf0..=0x3c10).contains(&red),
+                    "scaled red channel: {red:#x}"
+                );
+                assert!(green < 0x2000, "scaled green channel: {green:#x}");
+            } else {
+                let red = data[center
+                    + if format == wgpu::TextureFormat::Bgra8Unorm {
+                        2
+                    } else {
+                        0
+                    }];
+                let green = data[center + 1];
+                assert!(
+                    red >= 250 && green <= 5,
+                    "scaled {format:?} red={red} green={green}"
+                );
+            }
+            drop(data);
+            buffer.unmap();
+        }
     }
 }

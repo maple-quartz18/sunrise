@@ -56,12 +56,14 @@ impl Inputs {
                 output_size,
                 color_format,
                 "MetalFX previous frame",
+                false,
             ),
             output: Self::color_texture(
                 device,
                 output_size,
                 wgpu::TextureFormat::Rgba16Float,
                 "MetalFX interpolated frame",
+                true,
             ),
             interpolator,
             completion: None,
@@ -78,6 +80,7 @@ impl Inputs {
         size: [u32; 2],
         format: wgpu::TextureFormat,
         label: &'static str,
+        storage: bool,
     ) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -93,7 +96,12 @@ impl Inputs {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | if storage {
+                    wgpu::TextureUsages::STORAGE_BINDING
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
             view_formats: &[],
         })
     }
