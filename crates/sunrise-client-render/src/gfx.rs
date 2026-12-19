@@ -740,6 +740,10 @@ impl Renderer {
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
+    /// Whether this device and frame format support Metal 4 spatial scaling.
+    pub fn metalfx_spatial_scaling_supported(&self) -> bool {
+        self.world_post.supports_spatial_scaling()
+    }
     /// Whether the current device supports Metal 4 frame interpolation.
     pub fn metalfx_frame_generation_supported(&self) -> bool {
         *self.metalfx_frame_generation_support.get_or_init(|| {

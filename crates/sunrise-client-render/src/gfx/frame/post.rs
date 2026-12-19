@@ -62,6 +62,7 @@ pub(in crate::gfx) struct PostPassResult {
 }
 
 impl Renderer {
+    #[allow(unsafe_code)] // The spatial completion gates this renderer's same-device consumer.
     pub(in crate::gfx) fn run_post_and_overlay(
         &mut self,
         mut encoder: wgpu::CommandEncoder,
@@ -454,37 +455,43 @@ impl Renderer {
             };
             let onto = (&view_target, &target_texture, generated);
             fg_made =
-                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world);
+                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world)?;
         } else if scaled.is_some() {
             #[cfg(target_os = "macos")]
             let spatial_requested = self.world_post.prepare_spatial(&mut encoder);
             #[cfg(not(target_os = "macos"))]
             let spatial_requested = false;
             if spatial_requested {
-                // Finish the world/initialization work first. The scaler gets a fresh raw-HAL
-                // encoder, followed by a fresh safe wgpu encoder for the final composite.
-                prior.push(encoder.finish());
-                let mut scaler_encoder =
-                    self.device
+                #[cfg(target_os = "macos")]
+                {
+                    // Submit the world and initialized output before Metal 4 accesses them.
+                    self.uploads.finish(&encoder);
+                    self.section_uploads.finish(&encoder);
+                    self.section_copy_bytes = 0;
+                    prior.push(encoder.finish());
+                    let submitted = self.queue.submit(std::mem::take(&mut prior));
+                    let (group, completion) =
+                        self.world_post
+                            .encode_spatial(&self.device, &self.queue, submitted)?;
+                    encoder = self
+                        .device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Sunrise MetalFX Spatial"),
+                            label: Some("Sunrise frame after MetalFX spatial scaling"),
                         });
-                let group = self
-                    .world_post
-                    .encode_spatial(&mut scaler_encoder)
-                    .expect("prepared MetalFX spatial target");
-                prior.push(scaler_encoder.finish());
-                encoder = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Sunrise frame after MetalFX spatial scaling"),
-                    });
-                self.world_post.finish_spatial(
-                    &mut encoder,
-                    &view_target,
-                    group,
-                    self.own_timing.as_mut(),
-                );
+                    self.world_post.finish_spatial(
+                        &mut encoder,
+                        &view_target,
+                        group,
+                        self.own_timing.as_mut(),
+                    );
+                    // SAFETY: strict gating was enabled before this consumer was encoded.
+                    unsafe { completion.submit(&self.queue, vec![encoder.finish()]) }?;
+                    encoder = self
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Sunrise frame after spatial composite"),
+                        });
+                }
             } else {
                 self.world_post.finish(
                     &self.queue,

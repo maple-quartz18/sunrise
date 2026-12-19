@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "metal-rust"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=5be752f7f80c4b39d7ebcb5a3741aceba6040c61#5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=4195a49faaccfe5435f2cf010f014512d5d181fb#4195a49faaccfe5435f2cf010f014512d5d181fb"
 dependencies = [
  "metal-rust-ffi",
  "raw-window-handle",
@@ -2404,7 +2404,7 @@ dependencies = [
 [[package]]
 name = "metal-rust-ffi"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=5be752f7f80c4b39d7ebcb5a3741aceba6040c61#5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=4195a49faaccfe5435f2cf010f014512d5d181fb#4195a49faaccfe5435f2cf010f014512d5d181fb"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -6122,7 +6122,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",

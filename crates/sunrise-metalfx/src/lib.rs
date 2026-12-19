@@ -3,20 +3,19 @@
 
 //! Safe, ordered MetalFX integration for Sunrise's wgpu renderer.
 
-use metal_rust_ffi::{
-    PixelFormat, SpatialScaler as FfiSpatialScaler, SpatialScalerDescriptor, Texture,
-};
+use metal_rust_ffi::PixelFormat;
 use std::cell::Cell;
 
 pub mod interpolation;
 pub mod metal4_culling;
 pub mod metal4_terrain;
 pub mod motion_conversion;
+pub mod spatial4;
 
 /// A MetalFX spatial scaler bound to one wgpu Metal device and a pair of textures.
 pub struct SpatialScaler {
-    scaler: FfiSpatialScaler,
-    _input: Texture,
+    scaler: spatial4::Spatial4,
+    _input: wgpu::Texture,
     _output: wgpu::Texture,
     output_view: wgpu::TextureView,
     output_initialized: Cell<bool>,
@@ -32,9 +31,9 @@ impl SpatialScaler {
         let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
             return false;
         };
-        let metal_device = hal_device.metal_rust_device();
-        SpatialScalerDescriptor::new()
-            .is_ok_and(|descriptor| descriptor.supports_device(&metal_device))
+        let metal_device = hal_device.metal_rust_facade_device();
+        metal_rust::SpatialScalerDescriptor::new()
+            .is_ok_and(|descriptor| descriptor.supports_metal4_fx(&metal_device))
     }
 
     /// Creates an MTLFX spatial scaler from `input` and allocates its full-resolution output.
@@ -47,32 +46,6 @@ impl SpatialScaler {
         if input_size.contains(&0) || output_size.contains(&0) {
             return Err("MetalFX dimensions must be non-zero".to_owned());
         }
-        let format = metal_format(input.format()).ok_or_else(|| {
-            format!(
-                "MetalFX does not support Sunrise format {:?}",
-                input.format()
-            )
-        })?;
-
-        // SAFETY: the guard borrows wgpu's live Metal HAL device for this construction.
-        let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
-            .ok_or_else(|| "active wgpu device is not Metal".to_owned())?;
-        let metal_device = hal_device.metal_rust_device();
-        let descriptor = SpatialScalerDescriptor::new().map_err(|error| error.message)?;
-        if !descriptor.supports_device(&metal_device) {
-            return Err("active Metal device does not support MetalFX spatial scaling".to_owned());
-        }
-        descriptor
-            .configure(
-                format,
-                format,
-                input_size[0] as usize,
-                input_size[1] as usize,
-                output_size[0] as usize,
-                output_size[1] as usize,
-            )
-            .map_err(|error| error.message)?;
-
         let output = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Sunrise MetalFX spatial output"),
             size: wgpu::Extent3d {
@@ -90,49 +63,31 @@ impl SpatialScaler {
             view_formats: &[],
         });
 
-        // SAFETY: the HAL guards borrow the live wgpu textures; Metal-Rust retains those exact
-        // MTLTexture objects. They remain owned by `input` and `output` for this scaler's life.
-        let input_texture = {
-            let input_hal = unsafe { input.as_hal::<wgpu::hal::api::Metal>() }
-                .ok_or_else(|| "MetalFX input texture is not backed by Metal".to_owned())?;
-            unsafe { Texture::from_mtl_texture(input_hal.raw_handle()) }
-        };
-        let output_texture = {
-            let output_hal = unsafe { output.as_hal::<wgpu::hal::api::Metal>() }
-                .ok_or_else(|| "MetalFX output texture is not backed by Metal".to_owned())?;
-            unsafe { Texture::from_mtl_texture(output_hal.raw_handle()) }
-        };
-        let scaler = descriptor
-            .new_scaler(&metal_device)
-            .map_err(|error| error.message)?;
-        scaler
-            .set_input_content_size(input_size[0] as usize, input_size[1] as usize)
-            .map_err(|error| error.message)?;
-        scaler
-            .set_textures(Some(&input_texture), Some(&output_texture))
-            .map_err(|error| error.message)?;
+        let scaler = spatial4::Spatial4::new(device, input, &output)?;
         let output_view = output.create_view(&Default::default());
 
         Ok(Self {
             scaler,
-            _input: input_texture,
+            _input: input.clone(),
             _output: output,
             output_view,
             output_initialized: Cell::new(false),
         })
     }
 
-    /// Initializes the destination through wgpu before it is first written by MetalFX.
+    /// Orders the previous wgpu consumer before MetalFX writes this destination again.
     pub fn prepare_output(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.output_initialized.replace(true) {
-            return;
-        }
+        let initialized = self.output_initialized.replace(true);
         let attachments = [Some(wgpu::RenderPassColorAttachment {
             view: &self.output_view,
             resolve_target: None,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                load: if initialized {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                },
                 store: wgpu::StoreOp::Store,
             },
         })];
@@ -143,20 +98,19 @@ impl SpatialScaler {
         }));
     }
 
-    /// Encodes the scaler into an otherwise-unused wgpu Metal command buffer.
-    /// Finish that encoder immediately afterward; wgpu forbids mixing its safe
-    /// recording methods with `as_hal_mut` on one encoder.
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), &'static str> {
-        // SAFETY: this callback exclusively borrows the active wgpu encoder. The HAL bridge
-        // checks that its MTLCommandBuffer is recording and has no active native encoder.
-        let encoded = unsafe {
-            encoder.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|hal_encoder| {
-                hal_encoder.is_some_and(|hal| hal.encode_metal_fx_spatial_scaler(&self.scaler))
-            })
-        };
-        encoded
-            .then_some(())
-            .ok_or("wgpu encoder is not an idle Metal command buffer")
+    /// Schedule the scaler after the exact producer submission.
+    ///
+    /// # Safety
+    /// The submission must include `prepare_output` and all input writes. The
+    /// caller must gate every output consumer on the returned completion, and
+    /// order subsequent input/output writes after those consumers.
+    pub unsafe fn scale_async(
+        &self,
+        device: &wgpu::Device,
+        submission: wgpu::SubmissionIndex,
+    ) -> Result<interpolation::ConsumerWait, String> {
+        // SAFETY: forwarded to the caller, which owns the frame's GPU ordering.
+        unsafe { self.scaler.scale_async(device, submission) }
     }
 
     /// The MetalFX output texture at the requested display resolution.

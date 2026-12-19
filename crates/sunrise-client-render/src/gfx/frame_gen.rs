@@ -122,6 +122,14 @@ pub struct Camera {
 }
 
 impl FrameGen {
+    #[cfg(target_os = "macos")]
+    pub(super) fn take_metalfx_completion(
+        &mut self,
+    ) -> Option<sunrise_metalfx::interpolation::ConsumerWait> {
+        self.metalfx
+            .as_mut()
+            .and_then(metalfx::Inputs::take_completion)
+    }
     pub fn new() -> Self {
         Self {
             on: false,
@@ -585,6 +593,7 @@ impl super::Renderer {
     /// pass into `generated`, so the two match in brightness, tone curve and HUD; then this
     /// frame's world takes the frame. Under `SUNRISE_FRAMEGEN_DEBUG` it is the made frame's
     /// world again, so screenshots, drawn from HDR's targets, show the made frame too.
+    #[allow(unsafe_code)] // The spatial completion gates this renderer's same-device consumer.
     pub(super) fn draw_generated(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -593,7 +602,7 @@ impl super::Renderer {
         overlay: &super::Overlay,
         (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
         lifts_world: bool,
-    ) -> bool {
+    ) -> Result<bool, String> {
         let format = self.output.frame.format;
         let world = self
             .frame_gen
@@ -613,22 +622,29 @@ impl super::Renderer {
                 let next = self
                     .device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Frame generation after MetalFX spatial scaling"),
+                        label: Some("Frame generation spatial producer replacement"),
                     });
                 let producer = std::mem::replace(encoder, next);
-                self.queue.submit([producer.finish()]);
-                let mut scaler =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("MetalFX spatial scaling before frame generation"),
-                        });
-                let group = self
-                    .world_post
-                    .encode_spatial(&mut scaler)
-                    .expect("prepared spatial scaler");
-                self.queue.submit([scaler.finish()]);
+                let submitted = self.queue.submit([producer.finish()]);
+                let (group, completion) =
+                    self.world_post
+                        .encode_spatial(&self.device, &self.queue, submitted)?;
+                // The replacement above was created before strict gates were enabled.
+                *encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Frame generation spatial consumer"),
+                    });
                 self.world_post
                     .finish_spatial(encoder, &world, group, self.own_timing.as_mut());
+                let next = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Frame generation after spatial composite"),
+                    });
+                let consumer = std::mem::replace(encoder, next);
+                // SAFETY: the consumer was created after strict gates were enabled.
+                unsafe { completion.submit(&self.queue, vec![consumer.finish()]) }?;
             }
         } else {
             self.world_post
@@ -681,7 +697,7 @@ impl super::Renderer {
             self.frame_gen
                 .show_world(encoder, &self.world_post, view_target, debug);
         }
-        made
+        Ok(made)
     }
 
     /// Hands this frame's pair to the present thread (`FrameGen::present`); once it has

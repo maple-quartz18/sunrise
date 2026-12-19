@@ -1,0 +1,282 @@
+//! Metal 4 spatial scaling on the renderer's native device.
+
+use metal_rust::metal::ResidencyAllocation;
+
+/// Owns the scaler and Metal 4 resources used for a pair of wgpu textures.
+pub struct Spatial4 {
+    scaler: metal_rust::metal4_fx::SpatialScaler,
+    device: metal_rust::Device,
+    queue: metal_rust::metal4::CommandQueue,
+    allocators: [metal_rust::metal4::CommandAllocator; 2],
+    _residency: metal_rust::metal::ResidencySet,
+    _input: metal_rust::Texture,
+    _output: metal_rust::Texture,
+    poisoned: std::cell::Cell<bool>,
+    pending: std::cell::RefCell<[Option<metal_rust::metal4::SubmittedCommandBuffers>; 2]>,
+    next_slot: std::cell::Cell<usize>,
+}
+
+impl Spatial4 {
+    /// Create a Metal 4 scaler for initialized textures on the same wgpu device.
+    pub fn new(
+        device: &wgpu::Device,
+        input: &wgpu::Texture,
+        output: &wgpu::Texture,
+    ) -> Result<Self, String> {
+        if input.width() == 0
+            || input.height() == 0
+            || output.width() == 0
+            || output.height() == 0
+            || input.format() != output.format()
+            || input == output
+        {
+            return Err("incompatible spatial scaler textures".into());
+        }
+        let format = super::metal_format(input.format()).ok_or("unsupported spatial format")?;
+        // SAFETY: HAL guards are used only to retain objects owned by this device.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
+            .ok_or("Metal device unavailable")?;
+        let native = hal.metal_rust_facade_device();
+        let input_view = input.create_view(&Default::default());
+        let output_view = output.create_view(&Default::default());
+        let input = {
+            let view = unsafe { input_view.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or("Metal input unavailable")?;
+            unsafe { hal.metal_rust_texture_view(&view) }.ok_or("foreign input device")?
+        };
+        let output = {
+            let view = unsafe { output_view.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or("Metal output unavailable")?;
+            unsafe { hal.metal_rust_texture_view(&view) }.ok_or("foreign output device")?
+        };
+        let err = |e: metal_rust::Error| e.to_string();
+        let descriptor = metal_rust::SpatialScalerDescriptor::new().map_err(err)?;
+        if !descriptor.supports_metal4_fx(&native) {
+            return Err("Metal 4 spatial scaling unavailable".into());
+        }
+        descriptor
+            .configure(
+                format,
+                format,
+                input_view.texture().width() as usize,
+                input_view.texture().height() as usize,
+                output_view.texture().width() as usize,
+                output_view.texture().height() as usize,
+            )
+            .map_err(err)?;
+        let compiler = native
+            .new_mtl4_compiler(&metal_rust::metal4::CompilerDescriptor::new().map_err(err)?)
+            .map_err(err)?;
+        let scaler = descriptor
+            .new_mtl4_scaler(&native, &compiler)
+            .map_err(err)?;
+        scaler
+            .set_input_content_width(input_view.texture().width() as usize)
+            .map_err(err)?;
+        scaler
+            .set_input_content_height(input_view.texture().height() as usize)
+            .map_err(err)?;
+        scaler.set_color_texture(Some(&input)).map_err(err)?;
+        scaler.set_output_texture(Some(&output)).map_err(err)?;
+        let queue = native.new_mtl4_command_queue().map_err(err)?;
+        let allocators = [
+            native.new_mtl4_command_allocator().map_err(err)?,
+            native.new_mtl4_command_allocator().map_err(err)?,
+        ];
+        let residency = native
+            .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(err)?)
+            .map_err(err)?;
+        residency
+            .add_allocations(&[
+                ResidencyAllocation::Texture(&input),
+                ResidencyAllocation::Texture(&output),
+            ])
+            .map_err(err)?;
+        residency.commit().map_err(err)?;
+        queue.add_residency_set(&residency).map_err(err)?;
+        Ok(Self {
+            scaler,
+            device: native,
+            queue,
+            allocators,
+            _residency: residency,
+            _input: input,
+            _output: output,
+            poisoned: std::cell::Cell::new(false),
+            pending: std::cell::RefCell::new([None, None]),
+            next_slot: std::cell::Cell::new(0),
+        })
+    }
+
+    /// Submit scaling after a wgpu producer and return a GPU-side consumer wait.
+    ///
+    /// # Safety
+    /// `device` must be the originating device. The submission must include all
+    /// producers; consumers must wait on the returned event. Strict queue gates
+    /// must be enabled before consumer command buffers are created. Callers must
+    /// also order later writes against all consumers of the output.
+    pub unsafe fn scale_async(
+        &self,
+        device: &wgpu::Device,
+        submission: wgpu::SubmissionIndex,
+    ) -> Result<crate::interpolation::ConsumerWait, String> {
+        let err = |e: metal_rust::Error| e.to_string();
+        if self.poisoned.replace(true) {
+            return Err("Metal 4 spatial scaler requires recreation after an error".into());
+        }
+        let mut pending = self.pending.borrow_mut();
+        let preferred = self.next_slot.get();
+        let other = (preferred + 1) % 2;
+        let available = |slot: usize| -> Result<bool, String> {
+            pending[slot]
+                .as_ref()
+                .map_or(Ok(true), |work| work.is_complete().map_err(err))
+        };
+        let slot = if !available(preferred)? && available(other)? {
+            other
+        } else {
+            preferred
+        };
+        self.next_slot.set((slot + 1) % 2);
+        if let Some(previous) = pending[slot].take() {
+            previous.wait().map_err(err)?;
+        }
+        let fence = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
+            .and_then(|fence| fence.metal_rust_submission_event())
+            .ok_or("Metal submission event unavailable")?;
+        let completion = self.device.new_shared_event().map_err(err)?;
+        self.allocators[slot].reset_safe().map_err(err)?;
+        let mut command = self
+            .device
+            .new_mtl4_command_buffer()
+            .map_err(err)?
+            .begin(&self.allocators[slot], None)
+            .map_err(err)?;
+        self.scaler
+            .encode_to_command_buffer(&mut command)
+            .map_err(err)?;
+        let command = command.end().map_err(err)?;
+        self.queue
+            .wait_for_event(&fence, submission.hal_fence_value())
+            .map_err(err)?;
+        let submitted = self.queue.submit(vec![command], None).map_err(err)?;
+        pending[slot] = Some(submitted);
+        self.queue
+            .signal_event(&completion.as_event(), 1)
+            .map_err(err)?;
+        self.poisoned.set(false);
+        Ok(crate::interpolation::ConsumerWait::new(completion))
+    }
+}
+
+impl Drop for Spatial4 {
+    fn drop(&mut self) {
+        for pending in self.pending.get_mut() {
+            if let Some(pending) = pending.take() {
+                let _ = pending.wait();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn creates_and_runs_metal4_spatial_scaler() {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let texture = |size| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let input = texture(64);
+        let output = texture(128);
+        let scaler = super::Spatial4::new(&device, &input, &output).unwrap();
+        // SAFETY: this queue and scaler were created from the same device.
+        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        hal_queue.enable_strict_event_sync().unwrap();
+        drop(hal_queue);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (texture, color) in [(&input, wgpu::Color::RED), (&output, wgpu::Color::BLACK)] {
+            let view = texture.create_view(&Default::default());
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+        }
+        let index = queue.submit([encoder.finish()]);
+        // SAFETY: the producer owns both textures, and the consumer below is
+        // submitted with the returned event before any subsequent access.
+        let completion = unsafe { scaler.scale_async(&device, index) }.unwrap();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 128 * 128 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(128 * 8),
+                    rows_per_image: Some(128),
+                },
+            },
+            output.size(),
+        );
+        // SAFETY: strict gates were enabled before this encoder was created.
+        let index = unsafe { completion.submit(&queue, vec![encoder.finish()]) }.unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
+        let center = (64 * 128 + 64) * 8;
+        let red = u16::from_le_bytes([data[center], data[center + 1]]);
+        let green = u16::from_le_bytes([data[center + 2], data[center + 3]]);
+        assert!(
+            (0x3bf0..=0x3c10).contains(&red),
+            "scaled red channel: {red:#x}"
+        );
+        assert!(green < 0x2000, "scaled green channel: {green:#x}");
+        drop(data);
+        buffer.unmap();
+    }
+}

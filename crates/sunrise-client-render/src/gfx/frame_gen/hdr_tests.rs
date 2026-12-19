@@ -166,6 +166,7 @@ impl Run {
 
     /// One frame: `pixels` drawn onto the world at the screen's size, and the made frame's
     /// world onto `made`. Whether there is a made frame.
+    #[allow(unsafe_code)] // The test owns the queue, event and consumer textures.
     fn frame(&mut self, pixels: &[[f32; 4]], made: &wgpu::TextureView) -> bool {
         let (device, queue) = (&self.device, &self.queue);
         let world = self.fg.world(device, &self.post, &self.config, self.format);
@@ -182,6 +183,14 @@ impl Run {
             &self.camera,
             (self.format == FLOAT).then_some(PEAK),
         );
+        #[cfg(target_os = "macos")]
+        if let Some(completion) = self.fg.take_metalfx_completion() {
+            // SAFETY: Run uses one device and submits the whole consumer encoder.
+            unsafe { completion.submit(queue, vec![encoder.finish()]) }.unwrap();
+        } else {
+            queue.submit([encoder.finish()]);
+        }
+        #[cfg(not(target_os = "macos"))]
         queue.submit([encoder.finish()]);
         if let Some(readback) = self.fg.fixture_after_submit(device.clone()) {
             readback();
@@ -274,7 +283,9 @@ fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
     let pixels = of::read(&run.device, &run.queue, &output, 4);
     assert!(
         pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[0] > 32 || p[1] > 32 || p[2] > 32),
         "SDR output was blank"
     );
@@ -297,8 +308,10 @@ fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
     let after = reference(4);
     let error = |image: &[u8]| -> u64 {
         image
-            .chunks_exact(4)
-            .zip(truth.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(truth.as_chunks::<4>().0.iter())
             .enumerate()
             .filter(|(i, _)| {
                 let x = i % SIZE[0] as usize;
@@ -319,6 +332,7 @@ fn metalfx_sdr_frames_flow_through_sunrise_renderer() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore]
+#[allow(unsafe_code)] // This test owns the queue and its consumer resources.
 fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some(mut run) = Run::new() else {
@@ -330,7 +344,9 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
     run.post.set_spatial_scaling(true);
     let made = texture(&run.device, FLOAT);
     let made_view = made.create_view(&Default::default());
-    for i in 0..4 {
+    // Seed the temporal history with a still scene, then move it by four
+    // output pixels. The reference below follows the same spatial scaler.
+    for i in 0..21 {
         let (scene, depth) = run
             .post
             .prepare(&run.device, SIZE, true)
@@ -338,7 +354,11 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
         run.camera.depth = depth.clone();
         run.camera.render_size = [SIZE[0] / 2, SIZE[1] / 2];
         let world = run.fg.world(&run.device, &run.post, &run.config, FLOAT);
-        let source = upload(&run.device, &run.queue, &light([i, 0]));
+        let source = upload(
+            &run.device,
+            &run.queue,
+            &light([if i == 20 { 4 } else { 0 }, 0]),
+        );
         let mut producer = run.device.create_command_encoder(&Default::default());
         run.post.finish_with(
             &mut producer,
@@ -360,16 +380,17 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
             ..Default::default()
         }));
         assert!(run.post.prepare_spatial(&mut producer));
-        run.queue.submit([producer.finish()]);
-        let mut scaler = run.device.create_command_encoder(&Default::default());
-        let group = run
+        let submitted = run.queue.submit([producer.finish()]);
+        let (group, completion) = run
             .post
-            .encode_spatial(&mut scaler)
+            .encode_spatial(&run.device, &run.queue, submitted)
             .expect("spatial scaler encoding");
-        run.queue.submit([scaler.finish()]);
         let mut continuation = run.device.create_command_encoder(&Default::default());
         run.post
             .finish_spatial(&mut continuation, &world, group, None);
+        // SAFETY: the consumer was encoded after strict gating was enabled.
+        unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
+        let mut continuation = run.device.create_command_encoder(&Default::default());
         let generated = run.fg.generate(
             &run.device,
             &run.queue,
@@ -379,9 +400,14 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
             &run.camera,
             Some(PEAK),
         );
-        run.queue.submit([continuation.finish()]);
+        if let Some(completion) = run.fg.take_metalfx_completion() {
+            // SAFETY: this test owns the device, queue and consumer resources.
+            unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
+        } else {
+            run.queue.submit([continuation.finish()]);
+        }
         run.camera.reproject = Some(Mat4::IDENTITY);
-        if i == 3 {
+        if i == 20 {
             assert!(
                 generated,
                 "MetalFX interpolation did not become ready after spatial scaling"
@@ -396,6 +422,62 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
             .iter()
             .any(|p| p[0] > 0.1 || p[1] > 0.1 || p[2] > 0.1),
         "combined output is blank"
+    );
+
+    // Compare against the same input rendered at the two endpoints and the
+    // actual halfway position through the same spatial scaling path. This
+    // catches returning an endpoint while merely reporting a generated frame.
+    let mut reference = |shift| {
+        let (scene, _) = run.post.prepare(&run.device, SIZE, true).unwrap();
+        let input = upload(&run.device, &run.queue, &light([shift, 0]));
+        let mut producer = run.device.create_command_encoder(&Default::default());
+        run.post.finish_with(
+            &mut producer,
+            &scene,
+            &run.post.bind(&run.device, &input),
+            None,
+        );
+        assert!(run.post.prepare_spatial(&mut producer));
+        let submission = run.queue.submit([producer.finish()]);
+        let (group, completion) = run
+            .post
+            .encode_spatial(&run.device, &run.queue, submission)
+            .unwrap();
+        let target = texture(&run.device, FLOAT);
+        let view = target.create_view(&Default::default());
+        let mut consumer = run.device.create_command_encoder(&Default::default());
+        run.post.finish_spatial(&mut consumer, &view, group, None);
+        // SAFETY: the queue and the output belong to this test's device.
+        unsafe { completion.submit(&run.queue, vec![consumer.finish()]) }.unwrap();
+        read_float(&run.device, &run.queue, &target)
+    };
+    let truth = reference(2);
+    let first = reference(0);
+    let last = reference(4);
+    let error = |image: &[[f32; 4]]| -> f64 {
+        image
+            .iter()
+            .zip(&truth)
+            .enumerate()
+            .filter(|(index, _)| {
+                let x = index % SIZE[0] as usize;
+                let y = index / SIZE[0] as usize;
+                (32..SIZE[0] as usize - 32).contains(&x) && (32..SIZE[1] as usize - 32).contains(&y)
+            })
+            .map(|(_, (actual, expected))| {
+                (0..3)
+                    .map(|channel| f64::from((actual[channel] - expected[channel]).abs()))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let (mid, before, after) = (error(&pixels), error(&first), error(&last));
+    eprintln!(
+        "spatial + MetalFX midpoint absolute RGB error: generated={mid:.2}, previous={before:.2}, current={after:.2}"
+    );
+    assert!(
+        mid < before.min(after),
+        "spatial + MetalFX midpoint error {mid}, endpoints {before}/{after}"
     );
 }
 
@@ -581,8 +663,10 @@ fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
     let generated = tone(&run, &mut hdr, None);
     let error = |bytes: &[u8]| -> u64 {
         bytes
-            .chunks_exact(4)
-            .zip(truth.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(truth.as_chunks::<4>().0.iter())
             .enumerate()
             .filter(|(i, _)| {
                 let x = i % SIZE[0] as usize;
@@ -590,8 +674,8 @@ fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
                 (32..SIZE[0] as usize - 32).contains(&x) && (32..SIZE[1] as usize - 32).contains(&y)
             })
             .map(|(_, (a, b))| {
-                let a = u32::from_le_bytes(a.try_into().unwrap());
-                let b = u32::from_le_bytes(b.try_into().unwrap());
+                let a = u32::from_le_bytes(*a);
+                let b = u32::from_le_bytes(*b);
                 [0, 10, 20]
                     .into_iter()
                     .map(|s| u64::from(((a >> s) & 1023).abs_diff((b >> s) & 1023)))

@@ -794,6 +794,81 @@ mod tests {
             &0x1234_5678_u32.to_ne_bytes()
         );
         target.unmap();
+
+        // The consumer is encoded before an unrelated queue submission. Its
+        // own gate must still wait for the later Metal 4 producer.
+        readback.write(0, &0xa1b2_c3d4_u32.to_ne_bytes()).unwrap();
+        let allocator = metal.new_mtl4_command_allocator().unwrap();
+        let mut native = metal
+            .new_mtl4_command_buffer()
+            .unwrap()
+            .begin(&allocator, None)
+            .unwrap();
+        let copy = native.compute_encoder().unwrap();
+        copy.copy_buffer(&readback, 0..4, &native_source, 0)
+            .unwrap();
+        copy.end().unwrap();
+        let native = native.end().unwrap();
+        let mut consumer = device.create_command_encoder(&Default::default());
+        consumer.copy_buffer_to_buffer(&source, 0, &target, 0, 4);
+        let consumer = consumer.finish();
+        queue.submit([]);
+        // SAFETY: the event and both queues use this test's device. The core
+        // submission lock makes event staging specific to this submission.
+        let (index, success) = unsafe {
+            queue.submit_with_hal_prepare(
+                [consumer],
+                |raw| {
+                    raw.as_any()
+                        .downcast_ref::<wgpu::hal::metal::Queue>()
+                        .unwrap()
+                        .add_wait_metal_rust_event(&completed_event, 3)
+                },
+                |raw| {
+                    raw.as_any()
+                        .downcast_ref::<wgpu::hal::metal::Queue>()
+                        .unwrap()
+                        .remove_wait_metal_rust_event(&completed_event);
+                },
+            )
+        };
+        assert!(success);
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let notified = finished.clone();
+        queue.on_submitted_work_done(move || {
+            notified.store(true, std::sync::atomic::Ordering::Release)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        while std::time::Instant::now() < deadline {
+            device.poll(wgpu::PollType::Poll).unwrap();
+            std::thread::yield_now();
+        }
+        let completed_before_signal = finished.load(std::sync::atomic::Ordering::Acquire);
+        let native_submission = native_queue.submit(vec![native], None).unwrap();
+        native_queue
+            .signal_event(&completed_event.as_event(), 3)
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        target
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        assert_eq!(
+            &*target.slice(..).get_mapped_range().unwrap(),
+            &0xa1b2_c3d4_u32.to_ne_bytes()
+        );
+        target.unmap();
+        native_submission.wait().unwrap();
+        assert!(
+            !completed_before_signal,
+            "consumer completed before the Metal 4 signal"
+        );
     }
 
     #[test]

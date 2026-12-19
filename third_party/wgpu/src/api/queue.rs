@@ -306,6 +306,31 @@ impl Queue {
         SubmissionIndex { index }
     }
 
+    /// Submit with backend synchronization prepared under the submission lock.
+    ///
+    /// # Safety
+    /// The callback must obey the backend queue's synchronization and lifetime
+    /// rules, must not recursively submit, and must clean up staged events if
+    /// submission fails. The queue and command buffers must use wgpu-core.
+    #[cfg(wgpu_core)]
+    pub unsafe fn submit_with_hal_prepare<I: IntoIterator<Item = CommandBuffer>>(
+        &self,
+        command_buffers: I,
+        prepare: impl FnOnce(&dyn hal::DynQueue),
+        rollback: impl FnOnce(&dyn hal::DynQueue),
+    ) -> (SubmissionIndex, bool) {
+        let queue = self.inner.as_core_opt().expect("wgpu-core queue required");
+        let mut actions = DeferredCommandBufferActions::default();
+        let mut buffers = command_buffers.into_iter().map(|buffer| {
+            actions.append(&mut buffer.actions.lock());
+            buffer.buffer
+        });
+        // SAFETY: the caller supplies the backend synchronization contract.
+        let (index, success) = unsafe { queue.submit_with_hal_prepare(&mut buffers, prepare, rollback) };
+        actions.execute(&self.inner);
+        (SubmissionIndex { index }, success)
+    }
+
     /// Gets the amount of nanoseconds each tick of a timestamp query represents.
     ///
     /// Returns zero if timestamp queries are unsupported.

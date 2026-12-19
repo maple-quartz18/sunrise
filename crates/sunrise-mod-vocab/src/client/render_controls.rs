@@ -172,6 +172,8 @@ pub enum HdrOutputOption {
 pub struct RenderControlCapabilities {
     /// Whether the active device supports Metal 4 frame interpolation.
     pub metalfx_frame_generation: bool,
+    /// Whether the active device and frame format support Metal 4 spatial scaling.
+    pub metalfx_spatial_scaling: bool,
     /// Whether GPU terrain culling is offered on the current device, and why if not.
     pub gpu_culling: GpuCullingSupport,
     /// Whether translucent quad batching is offered on the current device.

@@ -4,6 +4,7 @@ sunrise-metalfx interpolation::tests::interpolates_wgpu_owned_textures_after_pro
 sunrise-metalfx interpolation::tests::interpolates_with_half_resolution_depth_and_motion by-hand manual # requires MetalFX frame interpolation on Apple hardware
 sunrise-metalfx motion_conversion::tests::converts_uv_displacement_to_half_float_pixels by-hand manual # requires a Metal GPU
 sunrise-metalfx spatial_interop_tests::creates_scaler_without_recursive_texture_locks by-hand manual # requires MetalFX spatial scaling on Apple hardware
+sunrise-metalfx spatial4::tests::creates_and_runs_metal4_spatial_scaler by-hand manual # requires Metal 4 spatial scaling on Apple hardware
 sunrise-metalfx metal4_culling::tests::wgpu_signal_releases_metal4_queue_without_cpu_producer_wait by-hand manual # requires Metal 4 and shared events
 sunrise-metalfx metal4_culling::tests::exact_submission_fence_survives_concurrent_wgpu_submissions by-hand manual # requires Metal 4 hardware
 sunrise-metalfx metal4_culling::tests::imported_wgpu_buffers_and_pipeline_execute_on_metal4 by-hand manual # requires Metal 4 hardware

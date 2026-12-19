@@ -344,6 +344,19 @@ impl crate::game::ClientGame<'_> {
                     .map(|snapshot| snapshot.metalfx_frame_generation)
             })
             .unwrap_or(false);
+        caps.metalfx_spatial_scaling = self
+            .client
+            .renderer
+            .0
+            .as_ref()
+            .map(|renderer| renderer.metalfx_spatial_scaling_supported())
+            .or_else(|| {
+                self.client
+                    .render_snapshot
+                    .get()
+                    .map(|snapshot| snapshot.metalfx_spatial_scaling)
+            })
+            .unwrap_or(false);
         caps.gpu_culling = match g::gpu_culling_offer() {
             g::GpuCullingOffer::Unsupported => GpuCullingSupport::Unsupported,
             g::GpuCullingOffer::Software => GpuCullingSupport::Software,

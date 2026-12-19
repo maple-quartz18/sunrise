@@ -405,6 +405,25 @@ fn next_frame_generation(
     }
 }
 
+fn next_upscaling(current: UpscalingMode, taa: bool, metalfx_supported: bool) -> UpscalingMode {
+    if taa {
+        match current {
+            UpscalingMode::Native => UpscalingMode::Quality,
+            UpscalingMode::Quality => UpscalingMode::Balanced,
+            UpscalingMode::Balanced => UpscalingMode::Performance,
+            UpscalingMode::Performance => UpscalingMode::UltraPerformance,
+            UpscalingMode::UltraPerformance if metalfx_supported => UpscalingMode::MetalFxSpatial,
+            UpscalingMode::UltraPerformance | UpscalingMode::MetalFxSpatial => {
+                UpscalingMode::Native
+            }
+        }
+    } else if current != UpscalingMode::MetalFxSpatial && metalfx_supported {
+        UpscalingMode::MetalFxSpatial
+    } else {
+        UpscalingMode::Native
+    }
+}
+
 fn build_quality(
     state: &Arc<Mutex<ScreenState>>,
     r: mod_api::RenderControlsState,
@@ -594,20 +613,11 @@ fn build_quality(
         option_label("sunrise_video_plus.upscaling", tr(up_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.upscaling = Some(if r.antialiasing == AntiAliasingMode::Taa {
-                match r.upscaling {
-                    UpscalingMode::Native => UpscalingMode::Quality,
-                    UpscalingMode::Quality => UpscalingMode::Balanced,
-                    UpscalingMode::Balanced => UpscalingMode::Performance,
-                    UpscalingMode::Performance => UpscalingMode::UltraPerformance,
-                    UpscalingMode::UltraPerformance => UpscalingMode::MetalFxSpatial,
-                    UpscalingMode::MetalFxSpatial => UpscalingMode::Native,
-                }
-            } else if r.upscaling == UpscalingMode::MetalFxSpatial {
-                UpscalingMode::Native
-            } else {
-                UpscalingMode::MetalFxSpatial
-            });
+            c.upscaling = Some(next_upscaling(
+                r.upscaling,
+                r.antialiasing == AntiAliasingMode::Taa,
+                caps.metalfx_spatial_scaling,
+            ));
             host.apply_render_controls(&c);
             rebuild_in_place(host, &st);
         },
@@ -1299,6 +1309,30 @@ mod frame_generation_tests {
         assert_eq!(
             next_frame_generation(FrameGenerationMode::MetalFx, false),
             FrameGenerationMode::Off
+        );
+    }
+
+    #[test]
+    fn metalfx_spatial_follows_active_device_capability() {
+        assert_eq!(
+            next_upscaling(UpscalingMode::Native, false, true),
+            UpscalingMode::MetalFxSpatial
+        );
+        assert_eq!(
+            next_upscaling(UpscalingMode::Native, false, false),
+            UpscalingMode::Native
+        );
+        assert_eq!(
+            next_upscaling(UpscalingMode::UltraPerformance, true, true),
+            UpscalingMode::MetalFxSpatial
+        );
+        assert_eq!(
+            next_upscaling(UpscalingMode::UltraPerformance, true, false),
+            UpscalingMode::Native
+        );
+        assert_eq!(
+            next_upscaling(UpscalingMode::MetalFxSpatial, false, false),
+            UpscalingMode::Native
         );
     }
 }

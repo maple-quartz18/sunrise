@@ -3051,10 +3051,10 @@ pub(super) mod tests {
         };
         #[cfg(not(target_os = "macos"))]
         let metal_instance: Option<wgpu::Instance> = None;
-        if let Some(instance) = metal_instance.as_ref() {
-            if let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) {
-                adapters.push((adapter, "Metal"));
-            }
+        if let Some(instance) = metal_instance.as_ref()
+            && let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default()))
+        {
+            adapters.push((adapter, "Metal"));
         }
         let mut tested = false;
         for (adapter, name) in adapters {
@@ -3565,9 +3565,11 @@ pub(super) mod tests {
                 }
                 if !gpu.count_draws {
                     let tail = draws[(first + count) as usize * 5..][..(size - count) as usize * 5]
-                        .chunks_exact(5);
+                        .as_chunks::<5>()
+                        .0
+                        .iter();
                     assert!(
-                        tail.into_iter().all(|args| args == [0; 5]),
+                        tail.into_iter().all(|args| *args == [0; 5]),
                         "case {case}, page {page}: fixed-count indirect tail must be zeroed"
                     );
                 }

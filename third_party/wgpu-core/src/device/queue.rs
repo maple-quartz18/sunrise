@@ -621,7 +621,7 @@ impl<'a> PendingSubmission<'a> {
         self,
         pending_writes: MutexGuard<'a, PendingWrites>,
     ) -> Result<SubmissionResult<'a>, DeviceError> {
-        self.queue.submit_pending_submission(pending_writes, self)
+        self.queue.submit_pending_submission(pending_writes, self, |_| {}, |_| {})
     }
 }
 
@@ -1349,6 +1349,21 @@ impl Queue {
         &self,
         command_buffers: &[Arc<CommandBuffer>],
     ) -> Result<SubmissionIndex, (SubmissionIndex, QueueSubmitError)> {
+        // SAFETY: no backend-specific work is added to this submission.
+        unsafe { self.submit_with_hal_prepare(command_buffers, |_| {}, |_| {}) }
+    }
+
+    /// Prepare backend-specific synchronization while holding the submission lock.
+    ///
+    /// # Safety
+    /// The callback must obey the backend queue's synchronization and lifetime
+    /// requirements and must not recursively submit work on this device.
+    pub unsafe fn submit_with_hal_prepare(
+        &self,
+        command_buffers: &[Arc<CommandBuffer>],
+        prepare: impl FnOnce(&dyn hal::DynQueue),
+        rollback: impl FnOnce(&dyn hal::DynQueue),
+    ) -> Result<SubmissionIndex, (SubmissionIndex, QueueSubmitError)> {
         profiling::scope!("Queue::submit");
         api_log!("Queue::submit");
 
@@ -1528,7 +1543,9 @@ impl Queue {
 
             let pending_writes = self.pending_writes.lock();
 
-            let SubmissionResult { snatch_guard } = match submission.submit(pending_writes) {
+            let SubmissionResult { snatch_guard } = match self.submit_pending_submission(
+                pending_writes, submission, prepare, rollback,
+            ) {
                 Ok(result) => result,
                 Err(e) => break 'error Err(e.into()),
             };
@@ -1636,6 +1653,8 @@ impl Queue {
         &self,
         mut pending_writes: MutexGuard<'_, PendingWrites>,
         prepared: PendingSubmission<'a>,
+        prepare: impl FnOnce(&dyn hal::DynQueue),
+        rollback: impl FnOnce(&dyn hal::DynQueue),
     ) -> Result<SubmissionResult<'a>, DeviceError> {
         let PendingSubmission {
             queue: _,
@@ -1709,14 +1728,19 @@ impl Queue {
                 submit_surface_textures.push(raw);
             }
 
-            unsafe {
+            // Both callbacks execute while `command_index_guard` is held.
+            prepare(self.raw());
+            let hal_result = unsafe {
                 self.raw().submit(
                     &hal_command_buffers,
                     &submit_surface_textures,
                     (self.device.fence.as_ref(), submit_index),
                 )
+            };
+            if let Err(error) = hal_result {
+                rollback(self.raw());
+                return Err(self.device.handle_hal_error(error));
             }
-            .map_err(|e| self.device.handle_hal_error(e))?;
 
             // Submissions must have strictly increasing indices, so we must hold the
             // command index guard until we have submitted, to prevent another submission
@@ -1976,6 +2000,30 @@ impl Global {
             .collect::<Vec<_>>();
         drop(command_buffer_guard);
         queue.submit(&command_buffers)
+    }
+
+    /// Submit while preparing backend synchronization under the submission lock.
+    ///
+    /// # Safety
+    /// `prepare` must obey the backend queue's safety requirements and must not
+    /// recursively submit on this device. If submission fails, the caller must
+    /// clean up any synchronization that remains staged on the backend queue.
+    pub unsafe fn queue_submit_with_hal_prepare(
+        &self,
+        queue_id: QueueId,
+        command_buffer_ids: &[id::CommandBufferId],
+        prepare: impl FnOnce(&dyn hal::DynQueue),
+        rollback: impl FnOnce(&dyn hal::DynQueue),
+    ) -> Result<SubmissionIndex, (SubmissionIndex, QueueSubmitError)> {
+        let queue = self.hub.queues.get(queue_id);
+        let guard = self.hub.command_buffers.read();
+        let command_buffers = command_buffer_ids
+            .iter()
+            .map(|id| guard.get(*id))
+            .collect::<Vec<_>>();
+        drop(guard);
+        // SAFETY: the caller supplies the backend synchronization contract.
+        unsafe { queue.submit_with_hal_prepare(&command_buffers, prepare, rollback) }
     }
 
     pub fn queue_get_timestamp_period(&self, queue_id: QueueId) -> f32 {

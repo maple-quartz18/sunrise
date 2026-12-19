@@ -609,6 +609,29 @@ pub struct CoreQueue {
     error_sink: ErrorSink,
 }
 
+impl CoreQueue {
+    pub(crate) unsafe fn submit_with_hal_prepare(
+        &self,
+        buffers: &mut dyn Iterator<Item = dispatch::DispatchCommandBuffer>,
+        prepare: impl FnOnce(&dyn hal::DynQueue),
+        rollback: impl FnOnce(&dyn hal::DynQueue),
+    ) -> (u64, bool) {
+        let buffers = buffers.collect::<SmallVec<[_; 4]>>();
+        let ids = buffers.iter().map(|buffer| buffer.as_core().id).collect::<SmallVec<[_; 4]>>();
+        // SAFETY: the caller supplies the backend synchronization contract.
+        let result = unsafe { self.context.0.queue_submit_with_hal_prepare(self.id, &ids, prepare, rollback) };
+        let (index, success) = match result {
+            Ok(index) => (index, true),
+            Err((index, err)) => {
+                self.context.handle_error_nolabel(&self.error_sink, err, "Queue::submit_with_hal_prepare");
+                (index, false)
+            }
+        };
+        drop(buffers);
+        (index, success)
+    }
+}
+
 #[derive(Debug)]
 pub struct CoreComputePipeline {
     pub(crate) context: ContextWgpuCore,

@@ -221,6 +221,7 @@ pub(in crate::game) struct SessionVideo {
 #[derive(Clone, Copy)]
 pub(in crate::game) struct RenderSnapshot {
     pub(in crate::game) metalfx_frame_generation: bool,
+    pub(in crate::game) metalfx_spatial_scaling: bool,
     pub(in crate::game) gui_frame: Option<sunrise_client::window::GuiFrame>,
     pub(in crate::game) framebuffer: [u32; 2],
     pub(in crate::game) prepared_generation: Option<u64>,

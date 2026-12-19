@@ -9,8 +9,8 @@ description = "Safe MetalFX spatial scaling bridge for Sunrise's wgpu Metal rend
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }
-metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "5be752f7f80c4b39d7ebcb5a3741aceba6040c61" }
-metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "5be752f7f80c4b39d7ebcb5a3741aceba6040c61" }
+metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "4195a49faaccfe5435f2cf010f014512d5d181fb" }
+metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "4195a49faaccfe5435f2cf010f014512d5d181fb" }
 
 
 [lints]

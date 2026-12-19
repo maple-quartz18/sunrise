@@ -707,24 +707,48 @@ impl Post {
         true
     }
 
-    /// Encodes MetalFX in a fresh native encoder and returns its output for the next pass.
-    /// The caller must finish this encoder immediately after this call.
+    /// Schedules Metal 4 scaling after the producer and returns its GPU wait.
     #[cfg(target_os = "macos")]
-    pub fn encode_spatial(&self, encoder: &mut wgpu::CommandEncoder) -> Option<&wgpu::BindGroup> {
+    #[allow(unsafe_code)] // Renderer owns the device and orders producer and consumer submissions.
+    pub fn encode_spatial(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        submission: wgpu::SubmissionIndex,
+    ) -> Result<
+        (
+            &wgpu::BindGroup,
+            sunrise_metalfx::interpolation::ConsumerWait,
+        ),
+        String,
+    > {
         if !self.spatial_on {
-            return None;
+            return Err("MetalFX spatial scaling is not enabled".into());
         }
-        let target = self.target.as_ref()?;
-        let scaler = target.spatial.as_ref()?;
-        match scaler.encode(encoder) {
-            Ok(()) => Some(target.spatial_group.as_ref().expect("scaler output group")),
-            Err(error) => {
-                log::warn!(
-                    "Sunrise renderer: MetalFX spatial encode failed ({error}); showing the unscaled world this frame"
-                );
-                Some(&target.group)
-            }
-        }
+        let target = self.target.as_ref().ok_or("spatial target unavailable")?;
+        let scaler = target
+            .spatial
+            .as_ref()
+            .ok_or("spatial scaler unavailable")?;
+        // Enable before the caller creates the command buffer consuming this output.
+        let hal =
+            unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal queue unavailable")?;
+        hal.enable_strict_event_sync()
+            .map_err(|error| format!("{error:?}"))?;
+        drop(hal);
+        // SAFETY: the producer includes the input and output ordering pass;
+        // the caller submits its next consumer with this completion event.
+        let completion = unsafe { scaler.scale_async(device, submission) }?;
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| {
+            log::info!(
+                "Sunrise MetalFX spatial: Metal 4 scaling submitted with GPU event synchronization"
+            )
+        });
+        Ok((
+            target.spatial_group.as_ref().expect("scaler output group"),
+            completion,
+        ))
     }
 
     /// Composites the spatial result from the continuation encoder after the scaler submission.
@@ -906,6 +930,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
+    #[allow(unsafe_code)] // This test owns the queue and gated consumer resources.
     fn metalfx_spatial_three_stage_submission() {
         use super::*;
         let _gpu = crate::gfx::test_gpu::lock();
@@ -953,13 +978,14 @@ mod tests {
             ..Default::default()
         }));
         assert!(post.prepare_spatial(&mut before));
-        queue.submit([before.finish()]);
-        let mut scaler = device.create_command_encoder(&Default::default());
-        let group = post.encode_spatial(&mut scaler).expect("spatial encoding");
-        queue.submit([scaler.finish()]);
+        let submitted = queue.submit([before.finish()]);
+        let (group, completion) = post
+            .encode_spatial(&device, &queue, submitted)
+            .expect("spatial encoding");
         let mut after = device.create_command_encoder(&Default::default());
         post.finish_spatial(&mut after, &output_view, group, None);
-        queue.submit([after.finish()]);
+        // SAFETY: strict gating was enabled before the consumer encoder was created.
+        unsafe { completion.submit(&queue, vec![after.finish()]) }.unwrap();
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
     use super::*;

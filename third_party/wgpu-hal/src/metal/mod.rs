@@ -554,14 +554,12 @@ impl Queue {
     /// + compute + render) can race.
     ///
     /// When enabled, every [`crate::CommandEncoder::begin_encoding`]
-    /// pre-encodes a wait on an internal `MTLSharedEvent` at the start
-    /// of the new command buffer; every [`crate::Queue::submit`] then
-    /// signals that event after draining the staged external waits.
-    /// All command buffers since the previous submit are released in
-    /// lockstep once the foreign signals arrive, regardless of GPU
-    /// concurrency.
+    /// pre-encodes a wait on a private `MTLSharedEvent` at the start
+    /// of the new command buffer; [`crate::Queue::submit`] signals that
+    /// command buffer's event after its staged external waits. Other
+    /// submissions cannot release it prematurely.
     ///
-    /// Costs one extra `encodeWaitForEvent` per command buffer plus
+    /// Costs one shared event and one extra wait per command buffer plus
     /// one extra internal command buffer per submit on this queue.
     /// Other queues are unaffected.
     ///
@@ -618,6 +616,18 @@ impl Queue {
         // SAFETY: the Metal-Rust wrapper retains a live MTLSharedEvent.
         let raw = unsafe { event.as_mtl_shared_event() }.retain();
         self.add_wait_event(raw, value);
+    }
+
+    /// Remove a previously staged Metal-Rust event if it has not been consumed.
+    ///
+    /// # Safety
+    /// The event must belong to this queue's Metal device and staging must be
+    /// serialized with submissions.
+    pub unsafe fn remove_wait_metal_rust_event(&self, event: &metal_rust::metal::SharedEvent) -> bool {
+        let event = event.clone().into_ffi();
+        // SAFETY: the wrapper retains a live shared event for this call.
+        let raw = unsafe { event.as_mtl_shared_event() };
+        self.remove_wait_event(raw)
     }
 
     /// Remove `event` from the pending wait list if it is still present.
@@ -864,7 +874,9 @@ impl crate::Queue for Queue {
                     let wait_cb = self
                         .shared
                         .raw
-                        .commandBufferWithUnretainedReferences()
+                        // This command buffer outlives the staging list and must
+                        // retain every foreign and per-command-buffer event.
+                        .commandBuffer()
                         .ok_or(crate::DeviceError::Lost)?;
                     wait_cb.setLabel(Some(ns_string!("(wgpu internal) Wait")));
                     let release = relay.map(|relay| {
@@ -879,6 +891,11 @@ impl crate::Queue for Queue {
                     }
                     if let (Some(relay), Some(release)) = (relay, release) {
                         wait_cb.encodeSignalEvent_value(relay.event.as_ref(), release);
+                    }
+                    for command_buffer in command_buffers {
+                        if let Some(gate) = &command_buffer.submission_gate {
+                            wait_cb.encodeSignalEvent_value(gate.as_ref(), 1);
+                        }
                     }
                     wait_cb.commit();
                 }
@@ -919,8 +936,18 @@ impl crate::Queue for Queue {
                 // additional event value publishes once the submit completes.
                 {
                     let mut signals = self.shared.pending_signals.lock();
+                    let mut retained = Vec::with_capacity(signals.len());
                     for (event, value) in signals.drain(..) {
                         raw.encodeSignalEvent_value(event.as_ref(), value);
+                        retained.push(event);
+                    }
+                    if !retained.is_empty() {
+                        // `raw` may have unretained references, while draining
+                        // the staging list removes its ownership of these events.
+                        let keep_signals = block2::RcBlock::new(move |_cmd_buf| {
+                            let _ = &retained;
+                        });
+                        unsafe { raw.addCompletedHandler(block2::RcBlock::as_ptr(&keep_signals)) };
                     }
                 }
 
@@ -950,6 +977,16 @@ impl crate::Queue for Queue {
             };
 
             for cmd_buffer in command_buffers {
+                if let Some(gate) = &cmd_buffer.submission_gate {
+                    // A user command buffer may use unretained references. Keep
+                    // its gate alive until that buffer completes, including the
+                    // interval after the internal wait buffer has signaled it.
+                    let gate = gate.clone();
+                    let keep_gate = block2::RcBlock::new(move |_cmd_buf| {
+                        let _ = &gate;
+                    });
+                    unsafe { cmd_buffer.raw.addCompletedHandler(block2::RcBlock::as_ptr(&keep_gate)) };
+                }
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -1761,6 +1798,7 @@ pub struct CommandEncoder {
     shared: Arc<AdapterShared>,
     queue_shared: Arc<QueueShared>,
     raw_cmd_buf: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    submission_gate: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1780,6 +1818,7 @@ unsafe impl Sync for CommandEncoder {}
 #[derive(Debug)]
 pub struct CommandBuffer {
     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    submission_gate: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
     queue_shared: Arc<QueueShared>,
 }
 

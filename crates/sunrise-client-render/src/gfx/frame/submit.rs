@@ -18,6 +18,7 @@ pub(in super::super) struct SubmitFrameArgs<'a, 'b> {
 }
 
 impl Renderer {
+    #[allow(unsafe_code)] // MetalFX event belongs to this renderer's device and gates this submit.
     pub(in super::super) fn submit_and_present_frame(
         &mut self,
         mut encoder: wgpu::CommandEncoder,
@@ -170,6 +171,18 @@ impl Renderer {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
+        #[cfg(target_os = "macos")]
+        let completion = self.frame_gen.take_metalfx_completion();
+        #[cfg(target_os = "macos")]
+        let submission = if let Some(completion) = completion {
+            // SAFETY: the event and queue belong to the renderer's device;
+            // strict gates were enabled before these consumer commands encoded.
+            unsafe { completion.submit(&self.queue, commands) }
+                .map_err(|error| format!("MetalFX consumer: {error}"))?
+        } else {
+            crate::spans::time("submit", || self.queue.submit(commands))
+        };
+        #[cfg(not(target_os = "macos"))]
         let submission = crate::spans::time("submit", || self.queue.submit(commands));
         // The submission is often where a loss shows: no readbacks, screenshot or present
         // after it (the acquired surface texture is dropped undrawn).

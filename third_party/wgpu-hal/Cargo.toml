@@ -458,12 +458,12 @@ default-features = false
 
 [target.'cfg(target_vendor = "apple")'.dependencies.metal-rust-ffi]
 git = "https://github.com/maple-quartz18/Metal-Rust"
-rev = "5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
+rev = "4195a49faaccfe5435f2cf010f014512d5d181fb"
 optional = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies.metal-rust]
 git = "https://github.com/maple-quartz18/Metal-Rust"
-rev = "5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
+rev = "4195a49faaccfe5435f2cf010f014512d5d181fb"
 optional = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2-quartz-core]

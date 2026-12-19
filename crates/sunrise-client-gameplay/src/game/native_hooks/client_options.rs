@@ -25,12 +25,14 @@ pub(in crate::game) mod tests {
                     .render_snapshot
                     .set(Some(crate::game::RenderSnapshot {
                         metalfx_frame_generation: true,
+                        metalfx_spatial_scaling: true,
                         gui_frame: None,
                         framebuffer: [800, 600],
                         prepared_generation: None,
                         staged_prepared_draws: 0,
                     }));
                 assert!(game.render_control_capabilities().metalfx_frame_generation);
+                assert!(game.render_control_capabilities().metalfx_spatial_scaling);
                 ClientOptionsClientHost::set_session_vsync(&mut game.at(lp), Some(true));
                 assert!(game.client.present_mode_pending);
                 assert!(ClientOptionsClientHost::graphics_options(&game.at_ref(lp)).vsync);
@@ -63,6 +65,7 @@ pub(in crate::game) mod tests {
                     .render_snapshot
                     .set(Some(crate::game::RenderSnapshot {
                         metalfx_frame_generation: false,
+                        metalfx_spatial_scaling: false,
                         gui_frame: None,
                         framebuffer,
                         prepared_generation: None,

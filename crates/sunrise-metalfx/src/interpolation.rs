@@ -7,19 +7,114 @@ use metal_rust::metal::PixelFormat;
 use metal_rust::metal_fx::FrameInterpolatorDescriptor;
 use metal_rust::metal4::CompilerDescriptor;
 
+/// Metal completion event used to gate one wgpu consumer submission.
+pub struct ConsumerWait(metal_rust::metal::SharedEvent);
+
+impl ConsumerWait {
+    pub(crate) fn new(event: metal_rust::metal::SharedEvent) -> Self {
+        Self(event)
+    }
+    /// Submit consumers after the Metal 4 producer, without a CPU GPU wait.
+    ///
+    /// # Safety
+    /// The queue must belong to the event's device. Strict Metal event sync must
+    /// be enabled before consumer command buffers are encoded. Every consumer
+    /// of the native output must be included in this or a later ordered submit.
+    pub unsafe fn submit(
+        self,
+        queue: &wgpu::Queue,
+        commands: Vec<wgpu::CommandBuffer>,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        let event = self.0;
+        // SAFETY: the caller guarantees device identity and consumer ordering;
+        // wgpu holds its submission lock across staging and rollback.
+        let (index, success) = unsafe {
+            queue.submit_with_hal_prepare(
+                commands,
+                |raw| {
+                    let metal = raw
+                        .as_any()
+                        .downcast_ref::<wgpu::hal::metal::Queue>()
+                        .expect("Metal queue required");
+                    metal.add_wait_metal_rust_event(&event, 1);
+                },
+                |raw| {
+                    let metal = raw
+                        .as_any()
+                        .downcast_ref::<wgpu::hal::metal::Queue>()
+                        .expect("Metal queue required");
+                    metal.remove_wait_metal_rust_event(&event);
+                },
+            )
+        };
+        if success {
+            Ok(index)
+        } else {
+            Err("wgpu consumer submission failed".into())
+        }
+    }
+}
+
 /// Native interpolator associated with the exact device backing a wgpu device.
 pub struct Interpolator {
+    // Slots are dropped before the queue and keep submitted resources alive.
+    slots: [InterpolationSlot; 2],
+    next_slot: usize,
     effect: metal_rust::metal4_fx::FrameInterpolator,
     device: metal_rust::Device,
     wgpu_device: wgpu::Device,
     queue: metal_rust::metal4::CommandQueue,
-    allocator: metal_rust::metal4::CommandAllocator,
-    residency: metal_rust::metal::ResidencySet,
     poisoned: bool,
     history_frames: u8,
     input_size: [u32; 2],
     output_size: [u32; 2],
     color_format: wgpu::TextureFormat,
+}
+
+struct InterpolationSlot {
+    // Drop the pending work before its allocator and residency set.
+    pending: Option<PendingInterpolation>,
+    allocator: metal_rust::metal4::CommandAllocator,
+    residency: metal_rust::metal::ResidencySet,
+}
+
+impl InterpolationSlot {
+    fn available(&self) -> Result<bool, String> {
+        match &self.pending {
+            None => Ok(true),
+            Some(pending) => pending
+                .submission
+                .as_ref()
+                .expect("pending submission")
+                .is_complete()
+                .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+/// Keeps the native textures alive for as long as Metal can access them.
+struct PendingInterpolation {
+    submission: Option<metal_rust::metal4::SubmittedCommandBuffers>,
+    _textures: Vec<metal_rust::Texture>,
+}
+
+impl PendingInterpolation {
+    fn wait(mut self) -> Result<(), String> {
+        self.submission
+            .take()
+            .expect("pending submission")
+            .wait()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for PendingInterpolation {
+    fn drop(&mut self) {
+        if let Some(submission) = self.submission.take() {
+            let _ = submission.wait();
+        }
+    }
 }
 
 /// wgpu-owned textures and camera values for one frame.
@@ -125,18 +220,26 @@ impl Interpolator {
             .new_frame_interpolator(&native, &compiler)
             .map_err(map)?;
         let queue = native.new_mtl4_command_queue().map_err(map)?;
-        let allocator = native.new_mtl4_command_allocator().map_err(map)?;
-        let residency = native
-            .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(map)?)
-            .map_err(map)?;
-        queue.add_residency_set(&residency).map_err(map)?;
+        let make_slot = || -> Result<InterpolationSlot, String> {
+            let allocator = native.new_mtl4_command_allocator().map_err(map)?;
+            let residency = native
+                .new_residency_set(&metal_rust::metal::ResidencySetDescriptor::new().map_err(map)?)
+                .map_err(map)?;
+            queue.add_residency_set(&residency).map_err(map)?;
+            Ok(InterpolationSlot {
+                pending: None,
+                allocator,
+                residency,
+            })
+        };
+        let slots = [make_slot()?, make_slot()?];
         Ok(Self {
             effect,
             device: native,
             wgpu_device: device.clone(),
             queue,
-            allocator,
-            residency,
+            slots,
+            next_slot: 0,
             poisoned: false,
             history_frames: 0,
             input_size,
@@ -158,6 +261,34 @@ impl Interpolator {
         device: &wgpu::Device,
         submission: wgpu::SubmissionIndex,
         frame: WgpuFrame<'_>,
+    ) -> Result<bool, String> {
+        // SAFETY: inherited from this method's caller.
+        unsafe { self.interpolate_wgpu_impl(device, submission, frame, None) }
+    }
+
+    /// Submit interpolation and return its GPU completion event without waiting.
+    ///
+    /// # Safety
+    /// The `interpolate_wgpu_and_wait` requirements apply until the returned
+    /// event is signaled. Consumers must wait on that event before access.
+    pub unsafe fn interpolate_wgpu_async(
+        &mut self,
+        device: &wgpu::Device,
+        submission: wgpu::SubmissionIndex,
+        frame: WgpuFrame<'_>,
+    ) -> Result<(bool, ConsumerWait), String> {
+        let event = self.device.new_shared_event().map_err(|e| e.to_string())?;
+        // SAFETY: inherited from this method's caller.
+        let ready = unsafe { self.interpolate_wgpu_impl(device, submission, frame, Some(&event)) }?;
+        Ok((ready, ConsumerWait(event)))
+    }
+
+    unsafe fn interpolate_wgpu_impl(
+        &mut self,
+        device: &wgpu::Device,
+        submission: wgpu::SubmissionIndex,
+        frame: WgpuFrame<'_>,
+        completion: Option<&metal_rust::metal::SharedEvent>,
     ) -> Result<bool, String> {
         if device != &self.wgpu_device {
             return Err("MetalFX interpolator belongs to a different wgpu device".into());
@@ -251,6 +382,7 @@ impl Interpolator {
                     reset: frame.reset,
                 },
                 producer_wait.as_ref().map(|(event, value)| (event, *value)),
+                completion,
             )
         }
     }
@@ -266,18 +398,36 @@ impl Interpolator {
     /// Returns `true` only after two prior frames have seeded effect history.
     pub unsafe fn interpolate_and_wait(&mut self, frame: Frame<'_>) -> Result<bool, String> {
         // SAFETY: inherited from the caller; there is no external GPU wait.
-        unsafe { self.interpolate_with_wait(frame, None) }
+        unsafe { self.interpolate_with_wait(frame, None, None) }
     }
 
     unsafe fn interpolate_with_wait(
         &mut self,
         frame: Frame<'_>,
         producer_wait: Option<(&metal_rust::metal::Event, u64)>,
+        completion: Option<&metal_rust::metal::SharedEvent>,
     ) -> Result<bool, String> {
         use metal_rust::metal::ResidencyAllocation;
         let err = |e: metal_rust::Error| e.to_string();
         if self.poisoned {
             return Err("MetalFX queue requires recreation after an earlier error".into());
+        }
+        // The allocator and residency set cannot be reused until the preceding
+        // submission completes. A dropped interpolator waits in Pending's Drop.
+        let preferred = self.next_slot;
+        let alternate = (preferred + 1) % self.slots.len();
+        let slot_index =
+            if !self.slots[preferred].available()? && self.slots[alternate].available()? {
+                alternate
+            } else {
+                preferred
+            };
+        self.next_slot = (slot_index + 1) % self.slots.len();
+        let slot = &mut self.slots[slot_index];
+        if let Some(previous) = slot.pending.take() {
+            self.poisoned = true;
+            previous.wait()?;
+            self.poisoned = false;
         }
         // A failed encoding or wait leaves allocator reuse unproven.
         self.poisoned = true;
@@ -305,9 +455,9 @@ impl Interpolator {
         fx.set_field_of_view(frame.fov_degrees).map_err(err)?;
         fx.set_aspect_ratio(frame.aspect_ratio).map_err(err)?;
         fx.set_should_reset_history(reset).map_err(err)?;
-        self.allocator.reset_safe().map_err(err)?;
-        self.residency.remove_all_allocations().map_err(err)?;
-        self.residency
+        slot.allocator.reset_safe().map_err(err)?;
+        slot.residency.remove_all_allocations().map_err(err)?;
+        slot.residency
             .add_allocations(&[
                 ResidencyAllocation::Texture(frame.previous),
                 ResidencyAllocation::Texture(frame.current),
@@ -316,7 +466,7 @@ impl Interpolator {
                 ResidencyAllocation::Texture(frame.output),
             ])
             .map_err(err)?;
-        self.residency.commit().map_err(err)?;
+        slot.residency.commit().map_err(err)?;
         if let Some((event, value)) = producer_wait {
             self.queue.wait_for_event(event, value).map_err(err)?;
         }
@@ -324,14 +474,28 @@ impl Interpolator {
             .device
             .new_mtl4_command_buffer()
             .map_err(err)?
-            .begin(&self.allocator, None)
+            .begin(&slot.allocator, None)
             .map_err(err)?;
         fx.encode_to_command_buffer(&mut command).map_err(err)?;
-        self.queue
+        let submission = self
+            .queue
             .submit(vec![command.end().map_err(err)?], None)
-            .map_err(err)?
-            .wait()
             .map_err(err)?;
+        slot.pending = Some(PendingInterpolation {
+            submission: Some(submission),
+            _textures: vec![
+                frame.previous.clone(),
+                frame.current.clone(),
+                frame.depth.clone(),
+                frame.motion.clone(),
+                frame.output.clone(),
+            ],
+        });
+        if let Some(event) = completion {
+            self.queue.signal_event(&event.as_event(), 1).map_err(err)?;
+        } else {
+            slot.pending.take().expect("submitted above").wait()?;
+        }
         self.history_frames = prior.saturating_add(1).min(2);
         self.poisoned = false;
         Ok(prior >= 2)

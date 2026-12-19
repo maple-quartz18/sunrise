@@ -507,6 +507,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let queue = &self.queue_shared.raw;
         let retain_references = self.shared.settings.retain_command_buffer_references;
         let relay = self.queue_shared.relay.get();
+        let submission_gate = if relay.is_some() {
+            Some(queue.device().newSharedEvent().ok_or(crate::DeviceError::OutOfMemory)?)
+        } else {
+            None
+        };
 
         // Guard against exhausting Metal's command buffer budget. Use the hard
         // limit (`MAX_COMMAND_BUFFERS`) so we fail before Metal can hang inside
@@ -527,6 +532,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             return Err(crate::DeviceError::Lost);
         }
 
+        let gate_for_encoding = submission_gate.clone();
         let raw = autoreleasepool(move |_| {
             let cmd_buf_ref = if retain_references {
                 queue.commandBuffer()
@@ -537,12 +543,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
             if let Some(label) = label {
                 cmd_buf_ref.setLabel(Some(&NSString::from_str(label)));
             }
-            // If strict event sync is enabled on this queue, gate the
-            // CB on the relay event at the value the next submit will
-            // signal. The CB pauses at the start until the relay fires.
-            if let Some(relay) = relay {
-                let expected = relay.next_release_value.load(atomic::Ordering::Acquire);
-                cmd_buf_ref.encodeWaitForEvent_value(relay.event.as_ref(), expected);
+            // Strict mode gives each command buffer its own gate. The submit
+            // carrying this buffer releases it after its external waits, so an
+            // unrelated concurrent submission cannot release it early.
+            if let Some(gate) = &gate_for_encoding {
+                cmd_buf_ref.encodeWaitForEvent_value(gate.as_ref(), 1);
             }
             cmd_buf_ref.to_owned()
         });
@@ -553,6 +558,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.pending_timer_queries.is_empty());
 
         self.raw_cmd_buf = Some(raw);
+        self.submission_gate = submission_gate;
 
         Ok(())
     }
@@ -573,6 +579,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
         self.raw_cmd_buf = None;
+        self.submission_gate = None;
         if had_command_buffer {
             self.queue_shared
                 .command_buffer_created_not_submitted
@@ -595,6 +602,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
         Ok(super::CommandBuffer {
             raw: self.raw_cmd_buf.take().unwrap(),
+            submission_gate: self.submission_gate.take(),
             queue_shared: Arc::clone(&self.queue_shared),
         })
     }

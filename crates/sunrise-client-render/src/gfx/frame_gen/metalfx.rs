@@ -14,6 +14,7 @@ pub(super) struct Inputs {
     previous: wgpu::Texture,
     output: wgpu::Texture,
     interpolator: Option<sunrise_metalfx::interpolation::Interpolator>,
+    completion: Option<sunrise_metalfx::interpolation::ConsumerWait>,
     seeded: bool,
     output_initialized: bool,
     reported: bool,
@@ -63,6 +64,7 @@ impl Inputs {
                 "MetalFX interpolated frame",
             ),
             interpolator,
+            completion: None,
             seeded: false,
             output_initialized: false,
             reported: false,
@@ -145,6 +147,10 @@ impl Inputs {
         (&self.motion, &self.output)
     }
 
+    pub fn take_completion(&mut self) -> Option<sunrise_metalfx::interpolation::ConsumerWait> {
+        self.completion.take()
+    }
+
     #[allow(unsafe_code)] // The exclusive renderer owns the textures across the synchronous handoff.
     pub fn generate(
         &mut self,
@@ -160,6 +166,14 @@ impl Inputs {
         let Some(effect) = &mut self.interpolator else {
             return Ok(None);
         };
+        // All subsequently encoded consumer command buffers receive a private
+        // gate, released only by the submit carrying the completion event.
+        let hal_queue =
+            unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal queue unavailable")?;
+        hal_queue
+            .enable_strict_event_sync()
+            .map_err(|e| format!("{e:?}"))?;
+        drop(hal_queue);
         if !self.seeded || reset {
             encoder.copy_texture_to_texture(
                 color.as_image_copy(),
@@ -168,34 +182,49 @@ impl Inputs {
             );
             self.seeded = true;
         }
+        let previous_view = self.previous.create_view(&Default::default());
         let output_view = self.output.create_view(&Default::default());
-        // Initialize through wgpu before native access, so wgpu's resource tracker
-        // does not later clear an externally written texture.
-        if !self.output_initialized {
-            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Initialize MetalFX frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        // Register both textures with wgpu on every frame. Its hazard tracking
+        // then orders this producer after the preceding history copy and output
+        // consumer, before the native Metal 4 queue reads/writes them again.
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Order MetalFX history and output"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &previous_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
                     view: &output_view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if self.output_initialized {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
                         store: wgpu::StoreOp::Store,
                     },
-                })],
-                ..Default::default()
-            }));
-            self.output_initialized = true;
-        }
+                }),
+            ],
+            ..Default::default()
+        }));
+        self.output_initialized = true;
         let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Frame after MetalFX interpolation"),
         });
         let before = std::mem::replace(encoder, next);
         let submitted = queue.submit([before.finish()]);
-        // SAFETY: the producer submission includes all input writes; execution waits
-        // synchronously, and the render thread owns these textures through the call.
+        // SAFETY: the producer submission includes all input writes and the
+        // texture ordering pass; the completion event gates later consumers.
         let result = unsafe {
-            effect.interpolate_wgpu_and_wait(
+            effect.interpolate_wgpu_async(
                 device,
                 submitted,
                 sunrise_metalfx::interpolation::WgpuFrame {
@@ -214,7 +243,10 @@ impl Inputs {
             )
         };
         let ready = match result {
-            Ok(ready) => ready,
+            Ok((ready, completion)) => {
+                self.completion = Some(completion);
+                ready
+            }
             Err(error) => {
                 // A failed native submission poisons the queue. Do not recreate
                 // it every frame; a mode change or resize creates fresh inputs.
