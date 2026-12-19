@@ -10,6 +10,7 @@ pub mod interpolation;
 pub mod metal4_culling;
 pub mod metal4_terrain;
 pub mod motion_conversion;
+mod native_pending;
 pub mod spatial4;
 
 /// Check MetalFX's runtime texture requirements before assigning a native texture.

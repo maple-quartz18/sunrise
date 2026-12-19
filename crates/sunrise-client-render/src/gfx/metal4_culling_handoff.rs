@@ -1,4 +1,4 @@
-//! Synchronous handoff of the renderer's private culling buffers to Metal 4.
+//! Event-ordered asynchronous handoff of the renderer's private culling buffers to Metal 4.
 
 use super::gpu_culling::GpuCulling;
 
@@ -33,7 +33,7 @@ pub(super) fn draw<'a>(
     static REPORTED_ICB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let (draws, origins, pages) = culling.metal4_draw_inputs(arena, page_group);
     // SAFETY: these are the active renderer's resources, the producer stores the attachments,
-    // and the bridge waits for both wgpu and native work before the renderer resumes.
+    // and the bridge gates subsequent queue submissions on native completion.
     unsafe {
         sunrise_metalfx::metal4_terrain::draw_after_wgpu(
             device, queue, producer, color, depth, pipelines, group, indices, draws, origins,
@@ -59,8 +59,8 @@ pub(super) fn execute(
     let (buffers, stages) = culling.metal4_inputs().ok_or("culling was not prepared")?;
     // SAFETY: these are the renderer's private, live resources from this
     // device. The producer initializes and uploads them; the bridge waits for
-    // that submission and its own Metal 4 work. The render thread exclusively
-    // owns these buffers during the handoff, before encoding their later use.
+    // that submission on the GPU and gates subsequent wgpu submissions. The render thread exclusively
+    // owns these buffers during the handoff and submits later uses on the same queue.
     unsafe {
         sunrise_metalfx::metal4_culling::execute_after_wgpu(
             device, queue, producer, &buffers, &stages,

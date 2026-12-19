@@ -99,8 +99,9 @@ pub fn icb_is_available(device: &wgpu::Device) -> bool {
 /// # Safety
 /// Every object must belong to `device`; all draw arguments and bindings must match the
 /// pipelines. The producer must initialize all resources and store both attachments. Keep all
-/// wgpu owners alive and avoid concurrent access until this function returns. The caller must
-/// ensure the resumed wgpu work observes the completed native writes and resource state.
+/// conflicting accesses ordered on `queue` after this call. Submitted native work and
+/// its wgpu owners are retained until completion. CPU accesses require an explicit
+/// completion wait; returning from this function only guarantees GPU scheduling.
 pub unsafe fn draw_after_wgpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -135,6 +136,7 @@ pub unsafe fn draw_after_wgpu(
     {
         return Err("unsupported terrain attachments".into());
     }
+    crate::native_pending::enable(queue)?;
     let submission = queue.submit([producer]);
     let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
         .and_then(|fence| fence.metal_rust_submission_event());
@@ -497,11 +499,38 @@ pub unsafe fn draw_after_wgpu(
     render.end().map_err(err)?;
     let command = command.end().map_err(err)?;
     let encoded = timing.map(|_| std::time::Instant::now());
+    let completion = metal.new_shared_event().map_err(err)?;
+    let submitted = native_queue.submit(vec![command], None).map_err(err)?;
+    crate::native_pending::retain(
+        submitted,
+        (
+            native_queue.clone(),
+            allocator,
+            residency,
+            prepared,
+            icb_encoder,
+            icb_fence,
+            color_native,
+            depth_native,
+            index_native,
+            draws_native,
+            color.clone(),
+            depth.clone(),
+            indices.clone(),
+            draws.clone(),
+            origins.clone(),
+            group.clone(),
+            pipelines.iter().map(|p| (*p).clone()).collect::<Vec<_>>(),
+            pages
+                .iter()
+                .map(|p| (p.vertices.clone(), p.group.cloned()))
+                .collect::<Vec<_>>(),
+        ),
+    );
     native_queue
-        .submit(vec![command], None)
-        .map_err(err)?
-        .wait()
+        .signal_event(&completion.as_event(), 1)
         .map_err(err)?;
+    crate::native_pending::gate(device, queue, completion)?;
     if let (Some(start), Some(producer_done), Some(preparation_done), Some(encoded)) =
         (timing, producer_done, preparation_done, encoded)
     {

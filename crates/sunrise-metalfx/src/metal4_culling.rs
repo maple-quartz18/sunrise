@@ -424,8 +424,9 @@ pub unsafe fn render_bindings(
 /// The caller must ensure that all objects belong to `device`, every buffer
 /// has been initialized through wgpu, the shader bindings and dispatch sizes
 /// are valid, and no other CPU or GPU work conflicts with these buffers until
-/// this call returns. All producers must be included in `producer` or already
-/// submitted to `queue` before this call.
+/// the event-gated consumer completes. Subsequent accesses must be submitted
+/// on `queue` after this call; CPU accesses require explicit completion.
+/// All producers must be included in `producer` or already submitted to `queue`.
 pub unsafe fn execute_after_wgpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -439,6 +440,7 @@ pub unsafe fn execute_after_wgpu(
     if !queue.belongs_to_device(device) {
         return Err("wgpu queue belongs to a different logical device".into());
     }
+    crate::native_pending::enable(queue)?;
     let submission = queue.submit([producer]);
     // Use wgpu's own fence and exact submission value: unlike queue-wide
     // staged events, these cannot be consumed by a concurrent submission.
@@ -464,6 +466,7 @@ pub unsafe fn execute_after_wgpu(
             buffers,
             stages,
             event_wait.as_ref().map(|(event, value)| (event, *value)),
+            Some(queue),
         )
     };
     if let (Some(start), Some(producer_done)) = (timing, producer_done) {
@@ -497,7 +500,7 @@ pub unsafe fn execute(
     stages: &[Stage<'_>],
 ) -> Result<(), String> {
     // SAFETY: the public caller supplies the ordering and resource guarantees.
-    unsafe { execute_with_wait(device, buffers, stages, None) }
+    unsafe { execute_with_wait(device, buffers, stages, None, None) }
 }
 
 unsafe fn execute_with_wait(
@@ -505,6 +508,7 @@ unsafe fn execute_with_wait(
     buffers: &[&wgpu::Buffer],
     stages: &[Stage<'_>],
     producer_event: Option<(&metal_rust::metal::Event, u64)>,
+    consumer: Option<&wgpu::Queue>,
 ) -> Result<(), String> {
     fn err(e: impl std::fmt::Debug) -> String {
         format!("{e:?}")
@@ -654,11 +658,32 @@ unsafe fn execute_with_wait(
         encoder.end().map_err(err)?;
         previous_stage = true;
     }
-    queue
+    let completion = metal.new_shared_event().map_err(err)?;
+    let submitted = queue
         .submit(vec![command.end().map_err(err)?], None)
-        .map_err(err)?
-        .wait()
         .map_err(err)?;
+    if let Some(consumer) = consumer {
+        crate::native_pending::retain(
+            submitted,
+            (
+                queue.clone(),
+                allocator,
+                residency,
+                fence,
+                native_stages,
+                native_buffers,
+                buffers.iter().map(|b| (*b).clone()).collect::<Vec<_>>(),
+                stages
+                    .iter()
+                    .map(|s| s.pipeline.clone())
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        queue.signal_event(&completion.as_event(), 1).map_err(err)?;
+        crate::native_pending::gate(device, consumer, completion)?;
+    } else {
+        submitted.wait().map_err(err)?;
+    }
     Ok(())
 }
 
