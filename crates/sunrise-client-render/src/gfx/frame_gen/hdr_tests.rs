@@ -206,10 +206,15 @@ fn metalfx_unavailable_returns_to_real_frames() {
     }
     run.fg.metalfx.as_mut().unwrap().disable_for_test();
     assert!(!run.frame(&pixels, &view));
-    let actual = of::read(&run.device, &run.queue, &output, 8);
+    let actual = read_float(&run.device, &run.queue, &output);
     assert!(
-        actual.iter().any(|byte| *byte != 0),
-        "fallback frame is blank"
+        actual
+            .iter()
+            .all(|pixel| pixel.iter().all(|c| c.is_finite()))
+            && actual
+                .iter()
+                .any(|pixel| pixel[..3].iter().any(|c| *c > 0.1)),
+        "fallback frame has invalid or black RGB pixels"
     );
     assert!(!run.frame(&pixels, &view));
 }

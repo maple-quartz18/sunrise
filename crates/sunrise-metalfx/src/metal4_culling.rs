@@ -757,6 +757,43 @@ mod tests {
         );
         submission.wait().unwrap();
         assert_eq!(readback.read(0, 4).unwrap(), 0x1234_5678_u32.to_ne_bytes());
+
+        // Exercise the reverse handoff: Metal 4 signals an event that gates a
+        // subsequently encoded wgpu copy on the same native device.
+        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        hal_queue.enable_strict_event_sync().unwrap();
+        // SAFETY: this private queue has no concurrent submitters and the event
+        // belongs to its device; strict synchronization was enabled first.
+        unsafe { hal_queue.add_wait_metal_rust_event(&completed_event, 2) };
+        drop(hal_queue);
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Metal 4 to wgpu event readback"),
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&source, 0, &target, 0, 4);
+        let index = queue.submit([encoder.finish()]);
+        native_queue
+            .signal_event(&completed_event.as_event(), 2)
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        target
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        assert_eq!(
+            &*target.slice(..).get_mapped_range().unwrap(),
+            &0x1234_5678_u32.to_ne_bytes()
+        );
+        target.unmap();
     }
 
     #[test]

@@ -607,6 +607,19 @@ impl Queue {
         self.shared.pending_waits.lock().push((event, value));
     }
 
+    /// Stage a wait using a Metal-Rust shared event.
+    ///
+    /// # Safety
+    /// The event must belong to this queue's Metal device. The caller must
+    /// serialize event staging and submission on the queue, and enable strict
+    /// event synchronization before encoding command buffers that depend on it.
+    pub unsafe fn add_wait_metal_rust_event(&self, event: &metal_rust::metal::SharedEvent, value: u64) {
+        let event = event.clone().into_ffi();
+        // SAFETY: the Metal-Rust wrapper retains a live MTLSharedEvent.
+        let raw = unsafe { event.as_mtl_shared_event() }.retain();
+        self.add_wait_event(raw, value);
+    }
+
     /// Remove `event` from the pending wait list if it is still present.
     /// Returns `true` if it was found and removed.
     pub fn remove_wait_event(&self, event: &ProtocolObject<dyn MTLSharedEvent>) -> bool {
@@ -836,14 +849,8 @@ impl crate::Queue for Queue {
             // signal could commit first and the subsequent backward
             // signal would temporarily regress the relay's signaledValue.
             //
-            // GPU-side ordering across independent wait CBs remains
-            // best-effort: Metal may run them in parallel, so a wait CB
-            // with foreign waits can fire its signal after a later
-            // submit's wait-free signal. CBs already released stay
-            // released (`MTLSharedEvent` waits are `>=`), and future
-            // submits' signals catch the value back up, so the regression
-            // is harmless - but users wanting strict GPU-side ordering
-            // across concurrent submits must serialize submits themselves.
+            // Chain relay values on the GPU too: a later wait-free submit
+            // must not signal past an earlier submit's foreign wait.
             //
             // Without strict mode, we only emit a wait CB when there are
             // pending waits - keeps the common-case submit overhead-free.
@@ -860,13 +867,17 @@ impl crate::Queue for Queue {
                         .commandBufferWithUnretainedReferences()
                         .ok_or(crate::DeviceError::Lost)?;
                     wait_cb.setLabel(Some(ns_string!("(wgpu internal) Wait")));
+                    let release = relay.map(|relay| {
+                        let value = relay
+                            .next_release_value
+                            .fetch_add(1, atomic::Ordering::AcqRel);
+                        wait_cb.encodeWaitForEvent_value(relay.event.as_ref(), value - 1);
+                        value
+                    });
                     for (event, value) in waits.drain(..) {
                         wait_cb.encodeWaitForEvent_value(event.as_ref(), value);
                     }
-                    if let Some(relay) = relay {
-                        let release = relay
-                            .next_release_value
-                            .fetch_add(1, atomic::Ordering::AcqRel);
+                    if let (Some(relay), Some(release)) = (relay, release) {
                         wait_cb.encodeSignalEvent_value(relay.event.as_ref(), release);
                     }
                     wait_cb.commit();
