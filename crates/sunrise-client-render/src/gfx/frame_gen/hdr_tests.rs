@@ -137,6 +137,7 @@ impl Run {
             post: Post::new(&device, FLOAT),
             fg,
             camera: Camera {
+                frame_time: std::time::Instant::now(),
                 jittered: Mat4::IDENTITY,
                 view_proj: Mat4::IDENTITY,
                 depth,
@@ -168,6 +169,7 @@ impl Run {
     /// world onto `made`. Whether there is a made frame.
     #[allow(unsafe_code)] // The test owns the queue, event and consumer textures.
     fn frame(&mut self, pixels: &[[f32; 4]], made: &wgpu::TextureView) -> bool {
+        self.camera.frame_time = std::time::Instant::now();
         let (device, queue) = (&self.device, &self.queue);
         let world = self.fg.world(device, &self.post, &self.config, self.format);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -481,6 +483,7 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
         // SAFETY: the consumer was encoded after strict gating was enabled.
         unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
         let mut continuation = run.device.create_command_encoder(&Default::default());
+        run.camera.frame_time = std::time::Instant::now();
         let generated = run.fg.generate(
             &run.device,
             &run.queue,

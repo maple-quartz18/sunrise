@@ -4228,6 +4228,7 @@ impl Renderer {
             encoder,
             PostPassArgs {
                 frame,
+                started,
                 scaled,
                 view_target,
                 target_texture,

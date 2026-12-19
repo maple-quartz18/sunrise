@@ -2,6 +2,7 @@ use super::*;
 
 pub(in crate::gfx) struct PostPassArgs<'a> {
     pub(in crate::gfx) frame: &'a Frame<'a>,
+    pub(in crate::gfx) started: Instant,
     pub(in crate::gfx) scaled: Option<(wgpu::TextureView, wgpu::TextureView)>,
     pub(in crate::gfx) view_target: wgpu::TextureView,
     pub(in crate::gfx) target_texture: wgpu::Texture,
@@ -71,6 +72,7 @@ impl Renderer {
     ) -> std::result::Result<(wgpu::CommandEncoder, PostPassResult), String> {
         let PostPassArgs {
             frame,
+            started,
             scaled,
             view_target,
             target_texture,
@@ -431,6 +433,7 @@ impl Renderer {
             ran?;
         } else if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
             let camera = frame_gen::Camera {
+                frame_time: started,
                 jittered,
                 view_proj,
                 depth: depth.clone(),

@@ -55,6 +55,23 @@ fn debug() -> Option<&'static str> {
         .as_deref()
 }
 
+/// Measure the actual interval between input frames. A long discontinuity
+/// invalidates temporal history; the present thread has its own smoothed pace.
+fn interpolation_delta(
+    previous: Option<Instant>,
+    now: Instant,
+    fallback: Duration,
+) -> (Duration, bool) {
+    let delta = previous
+        .and_then(|previous| now.checked_duration_since(previous))
+        .filter(|delta| !delta.is_zero())
+        .unwrap_or(fallback);
+    (
+        delta,
+        previous.is_some() && delta > Duration::from_millis(250),
+    )
+}
+
 pub struct FrameGen {
     pub on: bool,
     pub metal_requested: bool,
@@ -71,6 +88,8 @@ pub struct FrameGen {
     /// When the last real frame was handed over, and the time between real frames.
     last: Option<Instant>,
     interval: Duration,
+    /// Render start for the previous interpolation input, independent of present pacing.
+    last_interpolation: Option<Instant>,
     /// The last frame's unjittered `view_proj` and camera.
     previous: Option<(DMat4, DVec3)>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
@@ -112,6 +131,8 @@ struct Gpu {
 
 /// This frame's camera, for the interpolation.
 pub struct Camera {
+    /// Start of the render that sampled this camera and scene.
+    pub frame_time: Instant,
     /// The world's projection this frame (with TAA's jitter) and without the jitter.
     pub jittered: Mat4,
     pub view_proj: Mat4,
@@ -144,6 +165,7 @@ impl FrameGen {
             presenter: None,
             last: None,
             interval: Duration::from_millis(16),
+            last_interpolation: None,
             previous: None,
             hand: Vec::new(),
             hand_view: Mat4::IDENTITY,
@@ -182,6 +204,7 @@ impl FrameGen {
     /// Forget the prior scene without tearing down the presentation thread.
     pub(super) fn reset_history(&mut self) {
         self.previous = None;
+        self.last_interpolation = None;
         self.hand.clear();
         if let Some(motion) = &mut self.motion {
             motion.reset();
@@ -384,10 +407,14 @@ impl FrameGen {
         camera: &Camera,
         peak: Option<f32>,
     ) -> bool {
+        let now = camera.frame_time;
+        let (frame_delta, long_gap) =
+            interpolation_delta(self.last_interpolation.replace(now), now, self.interval);
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
         gpu.debug_group = None;
         let reset = gpu.reset
             || camera.reproject.is_none()
+            || long_gap
             || (!self.metal_requested && gpu.flow.is_none());
         let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
         let motion = self
@@ -458,7 +485,7 @@ impl FrameGen {
                     gpu.world.texture(),
                     depth,
                     camera,
-                    self.interval.as_secs_f32(),
+                    frame_delta.as_secs_f32(),
                     reset,
                 ) {
                     Ok(output) => {
@@ -472,7 +499,7 @@ impl FrameGen {
                                 motion,
                                 midpoint,
                                 fixture::CameraMetadata {
-                                    delta_time: self.interval.as_secs_f32(),
+                                    delta_time: frame_delta.as_secs_f32(),
                                     near_plane: camera.near,
                                     far_plane: camera.far,
                                     field_of_view_degrees: camera.fov_y.to_degrees(),
@@ -496,7 +523,7 @@ impl FrameGen {
                     motion,
                     gpu.interpolation.output().texture(),
                     fixture::CameraMetadata {
-                        delta_time: self.interval.as_secs_f32(),
+                        delta_time: frame_delta.as_secs_f32(),
                         near_plane: camera.near,
                         far_plane: camera.far,
                         field_of_view_degrees: camera.fov_y.to_degrees(),
@@ -907,6 +934,24 @@ mod tests {
     use crate::mesher::Vertex;
     use glam::Vec3;
 
+    #[test]
+    fn interpolation_uses_actual_frame_delta_and_resets_after_long_gap() {
+        let start = Instant::now();
+        let fallback = Duration::from_millis(16);
+        assert_eq!(
+            interpolation_delta(None, start, fallback),
+            (fallback, false)
+        );
+        assert_eq!(
+            interpolation_delta(Some(start), start + Duration::from_millis(9), fallback),
+            (Duration::from_millis(9), false)
+        );
+        assert_eq!(
+            interpolation_delta(Some(start), start + Duration::from_millis(400), fallback),
+            (Duration::from_millis(400), true)
+        );
+    }
+
     fn vertex(pos: Vec3) -> Vertex {
         Vertex {
             pos: pos.into(),
@@ -933,9 +978,11 @@ mod tests {
     fn scene_reset_forgets_camera_and_hand_history() {
         let mut fg = FrameGen::new();
         fg.camera_motion(Mat4::IDENTITY, DVec3::ZERO);
+        fg.last_interpolation = Some(Instant::now());
         fg.hand.push(vertex(Vec3::ZERO));
         fg.reset_history();
         assert!(fg.hand.is_empty());
+        assert!(fg.last_interpolation.is_none());
         assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::ZERO).is_none());
         assert!(fg.camera_motion(Mat4::IDENTITY, DVec3::X).is_some());
     }
