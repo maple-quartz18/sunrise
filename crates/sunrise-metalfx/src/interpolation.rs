@@ -450,6 +450,20 @@ impl Interpolator {
         {
             super::validate_native_texture(texture, self.required_usage[index], label, index == 4)?;
         }
+        // Release surplus slots once their GPU work is complete, so a temporary
+        // burst does not permanently retain its allocators and residency sets.
+        while self.slots.len() > 2 && self.slots.last().expect("slot exists").available()? {
+            let mut slot = self.slots.pop().expect("slot exists");
+            if let Some(previous) = slot.pending.take() {
+                self.poisoned = true;
+                previous.wait()?;
+                self.poisoned = false;
+            }
+            self.queue
+                .remove_residency_set(&slot.residency)
+                .map_err(err)?;
+        }
+        self.next_slot %= self.slots.len();
         // The allocator and residency set cannot be reused until the preceding
         // submission completes. A dropped interpolator waits in Pending's Drop.
         let mut slot_index = None;
@@ -1155,7 +1169,11 @@ mod tests {
                 "history reset must restart both warm-up frames"
             );
         }
-        assert_eq!(fx.slots.len(), 3, "completed slots should be reused");
+        assert_eq!(
+            fx.slots.len(),
+            2,
+            "completed surplus slots should be released"
+        );
         let (other_device, _) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         // SAFETY: rejection occurs before any GPU access or submission wait.

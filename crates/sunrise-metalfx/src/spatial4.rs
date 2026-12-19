@@ -154,6 +154,20 @@ impl Spatial4 {
             return Err("Metal 4 spatial scaler requires recreation after an error".into());
         }
         let mut slots = self.slots.borrow_mut();
+        while slots.len() > 2
+            && slots
+                .last()
+                .expect("slot exists")
+                .pending
+                .as_ref()
+                .map_or(Ok(true), |work| work.is_complete().map_err(err))?
+        {
+            let mut slot = slots.pop().expect("slot exists");
+            if let Some(previous) = slot.pending.take() {
+                previous.wait().map_err(err)?;
+            }
+        }
+        self.next_slot.set(self.next_slot.get() % slots.len());
         let mut available = None;
         for offset in 0..slots.len() {
             let index = (self.next_slot.get() + offset) % slots.len();
@@ -258,7 +272,17 @@ mod tests {
             hal_queue.enable_strict_event_sync().unwrap();
             drop(hal_queue);
             let mut encoder = device.create_command_encoder(&Default::default());
-            for (texture, color) in [(&input, wgpu::Color::RED), (&output, wgpu::Color::BLACK)] {
+            let input_color = if format == wgpu::TextureFormat::Rgba16Float {
+                wgpu::Color {
+                    r: 4.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }
+            } else {
+                wgpu::Color::RED
+            };
+            for (texture, color) in [(&input, input_color), (&output, wgpu::Color::BLACK)] {
                 let view = texture.create_view(&Default::default());
                 drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -330,7 +354,7 @@ mod tests {
                 let red = u16::from_le_bytes([data[center], data[center + 1]]);
                 let green = u16::from_le_bytes([data[center + 2], data[center + 3]]);
                 assert!(
-                    (0x3bf0..=0x3c10).contains(&red),
+                    (0x43f0..=0x4410).contains(&red),
                     "scaled red channel: {red:#x}"
                 );
                 assert!(green < 0x2000, "scaled green channel: {green:#x}");
@@ -349,6 +373,19 @@ mod tests {
             }
             drop(data);
             buffer.unmap();
+            let producer = queue.submit([]);
+            // SAFETY: readback has completed; the empty consumer below is
+            // ordered after this scaling submission through its completion event.
+            let completion = unsafe { scaler.scale_async(&device, producer) }.unwrap();
+            assert_eq!(scaler.slots.borrow().len(), 2);
+            // SAFETY: strict gating is enabled and no consumer commands are used.
+            let submitted = unsafe { completion.submit(&queue, vec![]) }.unwrap();
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submitted),
+                    timeout: None,
+                })
+                .unwrap();
         }
     }
 }

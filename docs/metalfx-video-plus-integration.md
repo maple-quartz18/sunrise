@@ -37,8 +37,9 @@ is registered under the wgpu submission lock and gates the corresponding consume
 command buffers. Texture initialization and per-frame ordering passes keep wgpu's
 resource tracker aware of reuse; Metal-Rust retains native resources through the GPU
 work. Allocator slots are reused only after completion; if all slots are busy, a
-new slot keeps the render thread from waiting for GPU completion. The pool can
-grow with the number of in-flight submissions, so sustained producer overload
+new slot keeps the render thread from waiting for GPU completion. Completed
+surplus slots are released on a subsequent submission. The pool can grow with
+the number of in-flight submissions, so sustained producer overload
 still needs upstream frame pacing. Asynchronous interpolation requires a shared
 producer event and returns an error if one is unavailable.
 
@@ -78,6 +79,14 @@ output rather than the FSR output.
 - Half-resolution motion tests cover horizontal and vertical movement. In the tested
   pattern, the current input-pixel scale matched the midpoint scanline; an additional
   factor of two displaced it. These results do not cover every scene or device.
+- Apple's Metal 4 guidance places frame interpolation after tone mapping. Sunrise's
+  layered HDR path currently interpolates the world before `draw_overlay` runs the
+  HDR tone curve; the generated and real frames are tone-mapped afterward. The
+  constant-brightness spatial test preserves values above 1, but neither that test
+  nor the current HDR interpolation tests establish equivalence to Apple's ordering.
+  The HDR pipeline needs a separate tone-mapped world input and matching output
+  composition before this discrepancy can be considered resolved. See
+  <https://developer.apple.com/videos/play/wwdc2025/211/>.
 - No comparative frame-time, GPU-time or energy benchmark is claimed. Dynamic
   objects, particles, transparency, shader packs, resize and HDR transitions need
   broader in-game visual coverage.
