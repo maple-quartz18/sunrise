@@ -8,6 +8,9 @@ use metal_rust_ffi::{
 };
 use std::cell::Cell;
 
+pub mod metal4_culling;
+pub mod metal4_terrain;
+
 /// A MetalFX spatial scaler bound to one wgpu Metal device and a pair of textures.
 pub struct SpatialScaler {
     scaler: FfiSpatialScaler,

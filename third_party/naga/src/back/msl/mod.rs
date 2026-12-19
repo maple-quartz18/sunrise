@@ -398,6 +398,9 @@ pub struct VertexBufferMapping {
 #[cfg_attr(feature = "deserialize", derive(serde::Deserialize))]
 #[cfg_attr(feature = "deserialize", serde(default))]
 pub struct PipelineOptions {
+    /// Pack render-stage texture and sampler arguments into one Metal argument buffer.
+    /// The member ID is twice the Metal texture slot, or twice the sampler slot plus one.
+    pub resource_buffer_slot: Option<u32>,
     /// The entry point to write.
     ///
     /// Entry points are identified by a shader stage specification,

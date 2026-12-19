@@ -494,9 +494,7 @@ mod tests {
             IndexType, Region, ResidencyAllocation, ResidencySetDescriptor, Size, Stages,
         };
         use metal_rust::metal4::{
-            ArgumentTableDescriptor, BufferImageLayout, CompilerDescriptor,
-            ComputePipelineDescriptor, LibraryDescriptor, LibraryFunctionDescriptor,
-            RenderPassDescriptor, RenderPipelineBuildDescriptor, RenderPipelineDescriptor,
+            ArgumentTableDescriptor, BufferImageLayout, RenderPassDescriptor,
             TextureRegionSelection,
         };
 
@@ -521,9 +519,27 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Metal 4 interop depth target"),
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
+        let target_view = target.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
         let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Metal 4 interop index buffer"),
             size: 8,
@@ -536,12 +552,153 @@ mod tests {
             .expect("map wgpu index buffer")
             .copy_from_slice(&[0_u8, 0, 1, 0, 2, 0, 0, 0]);
         index_buffer.unmap();
+        let vertices: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Metal 4 interop vertex buffer"),
+            size: 24,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: true,
+        });
+        let vertex_bytes: Vec<u8> = vertices.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        vertex_buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .unwrap()
+            .copy_from_slice(&vertex_bytes);
+        vertex_buffer.unmap();
         let indirect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Metal 4 interop indexed-indirect arguments"),
-            size: 20,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+            size: 40,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let cull_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wgpu culling shader for Metal 4 interop"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read> visible: array<u32>;\n\
+                 @group(0) @binding(1) var<storage, read_write> args: array<u32>;\n\
+                 @compute @workgroup_size(1) fn main() {\n\
+                   if (arrayLength(&visible) >= 1u && arrayLength(&args) >= 10u) {\n\
+                     args[0] = select(0u, 3u, visible[0] != 0u);\n\
+                     args[1] = 1u; args[2] = 0u; args[3] = 0u; args[4] = 0u;\n\
+                     args[5] = args[0]; args[6] = 1u; args[7] = 0u; args[8] = 0u; args[9] = 0u;\n\
+                   }\n\
+                 }"
+                .into(),
+            ),
+        });
+        let wgpu_cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("wgpu culling pipeline for Metal 4 interop"),
+            layout: None,
+            module: &cull_shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let icb_test =
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").is_some_and(|v| v == "1");
+        let packed_icb_test = icb_test
+            && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ARGUMENT_BUFFER_TEST")
+                .is_some_and(|v| v == "1");
+        let render_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wgpu render pipeline interop"),
+            source: wgpu::ShaderSource::Wgsl(if packed_icb_test {
+                "@group(0) @binding(0) var<uniform> tint: vec4<f32>; @group(0) @binding(1) var image: texture_2d<f32>; @group(0) @binding(2) var image_sampler: sampler; @group(0) @binding(3) var image2: texture_2d<f32>; @group(0) @binding(4) var image_sampler2: sampler; @vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { let x = textureSampleLevel(image2, image_sampler2, vec2(0.5), 0.0).g; return vec4(p + vec2(x), 0., 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return tint * textureSample(image, image_sampler, vec2(0.5)) * textureSample(image2, image_sampler2, vec2(0.5)).rrrr; }".into()
+            } else if icb_test {
+                "@vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4(p, 0., 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return vec4(0., 1., 0., 1.); }".into()
+            } else {
+                "@group(0) @binding(0) var<uniform> tint: vec4<f32>; @group(0) @binding(1) var image: texture_2d<f32>; @group(0) @binding(2) var image_sampler: sampler; @vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4(p, 0., 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return tint * textureSample(image, image_sampler, vec2(0.5, 0.5)); }".into()
+            }),
+        });
+        let wgpu_render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wgpu render pipeline for Metal 4 interop"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &render_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x2,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &render_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        if icb_test && !packed_icb_test {
+            // Record whether this device accepts wgpu's direct texture/sampler bindings in an
+            // ICB-capable pipeline. The non-textured pipeline above remains the rendering test.
+            let textured_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ICB direct texture compatibility probe"),
+                source: wgpu::ShaderSource::Wgsl("@group(0) @binding(0) var image: texture_2d<f32>; @group(0) @binding(1) var image_sampler: sampler; @vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4(p, 0., 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return textureSample(image, image_sampler, vec2(0.5)); }".into()),
+            });
+            let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal_errors = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let _pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wgpu render pipeline for Metal 4 interop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &textured_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        }],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &textured_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let internal_error = pollster::block_on(internal_errors.pop());
+            let validation_error = pollster::block_on(errors.pop());
+            if let Some(error) = internal_error.or(validation_error) {
+                let message = error.to_string();
+                assert!(
+                    message
+                        .contains("Fragment shader cannot be used with indirect command buffers"),
+                    "unexpected ICB pipeline error: {message}"
+                );
+                eprintln!("ICB_TEXTURE_PIPELINE_UNAVAILABLE: {message}");
+            } else {
+                eprintln!("ICB_TEXTURE_PIPELINE_AVAILABLE");
+            }
+        }
         // Flush and complete wgpu's staging uploads before the independent Metal 4 queue reads
         // these resources. Retaining the MTLBuffer alone does not order producer GPU work.
         wgpu_queue.submit([]);
@@ -554,73 +711,82 @@ mod tests {
         let hal_device =
             unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal HAL device");
         let metal_device = hal_device.metal_rust_facade_device();
-        let metal_compiler = metal_device
-            .new_mtl4_compiler(&CompilerDescriptor::new().unwrap())
-            .expect("Metal 4 compiler on wgpu device");
-        let library_descriptor = LibraryDescriptor::new().unwrap();
-        library_descriptor
-            .set_source(
-                "#include <metal_stdlib>\nusing namespace metal;\n\
-                 constant float2 p[] = { float2(-1,-1), float2(3,-1), float2(-1,3) };\n\
-                 vertex float4 vertex_main(uint i [[vertex_id]]) { return float4(p[i],0,1); }\n\
-                 fragment float4 fragment_main() { return float4(0,1,0,1); }\n\
-                 kernel void cull_and_write_args(device const uint *visible [[buffer(0)]], device uint *args [[buffer(1)]]) {\n\
-                     args[0] = visible[0] != 0 ? 3 : 0;\n\
-                     args[1] = 1; args[2] = 0; args[3] = 0; args[4] = 0;\n\
-                 }",
-            )
-            .expect("compile Metal 4 indirect draw shader");
-        let library = metal_compiler
-            .new_library(&library_descriptor)
-            .expect("Metal 4 render shader library");
-        let vertex_function = LibraryFunctionDescriptor::new().unwrap();
-        vertex_function.set_library(Some(&library)).unwrap();
-        vertex_function.set_name("vertex_main").unwrap();
-        let fragment_function = LibraryFunctionDescriptor::new().unwrap();
-        fragment_function.set_library(Some(&library)).unwrap();
-        fragment_function.set_name("fragment_main").unwrap();
-        let pipeline_descriptor = RenderPipelineDescriptor::new().unwrap();
-        pipeline_descriptor
-            .set_vertex_function_descriptor(Some(&vertex_function.as_function_descriptor()))
-            .unwrap();
-        pipeline_descriptor
-            .set_fragment_function_descriptor(Some(&fragment_function.as_function_descriptor()))
-            .unwrap();
-        pipeline_descriptor
-            .color_attachments()
-            .unwrap()
-            .unwrap()
-            .attachment(0)
-            .unwrap()
-            .unwrap()
-            .set_pixel_format(PixelFormat::RGBA8_UNORM)
-            .unwrap();
-        let metal_pipeline = metal_compiler
-            .new_render_pipeline(
-                RenderPipelineBuildDescriptor::Render(&pipeline_descriptor),
-                None,
-                None,
-            )
-            .expect("Metal 4 indexed-indirect render pipeline");
-        let cull_function = LibraryFunctionDescriptor::new().unwrap();
-        cull_function.set_library(Some(&library)).unwrap();
-        cull_function.set_name("cull_and_write_args").unwrap();
-        let compute_descriptor = ComputePipelineDescriptor::new().unwrap();
-        compute_descriptor
-            .set_compute_function_descriptor(Some(&cull_function.as_function_descriptor()))
-            .unwrap();
-        let cull_pipeline = metal_compiler
-            .new_compute_pipeline(&compute_descriptor, None, None)
-            .expect("Metal 4 GPU culling pipeline");
+        // SAFETY: the render pipeline belongs to this device and stays live through submission.
+        let hal_render = unsafe { wgpu_render_pipeline.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        let vertex_slot = hal_render
+            .interop_vertex_buffer_slot(0)
+            .expect("vertex slot");
+        assert_eq!(hal_render.interop_vertex_buffer_slot(1), None);
+        let (_vertex_sizes_slot, storage_sizes, vertex_sizes) = hal_render
+            .interop_sizes(wgpu::naga::ShaderStage::Vertex)
+            .expect("vertex sizes metadata");
+        assert!(storage_sizes.is_empty());
+        assert_eq!(vertex_sizes, [vertex_slot]);
+        if !icb_test || packed_icb_test {
+            assert!(
+                hal_render
+                    .interop_binding(wgpu::naga::ShaderStage::Fragment, 0, 0)
+                    .unwrap()
+                    .buffer
+                    .is_some()
+            );
+            assert!(
+                hal_render
+                    .interop_binding(wgpu::naga::ShaderStage::Fragment, 0, 1)
+                    .unwrap()
+                    .texture
+                    .is_some()
+            );
+            assert!(
+                hal_render
+                    .interop_binding(wgpu::naga::ShaderStage::Fragment, 0, 2)
+                    .unwrap()
+                    .sampler
+                    .is_some()
+            );
+        }
+        if packed_icb_test {
+            assert!(hal_render.interop_fragment_resource_buffer_slot().is_some());
+        }
+        let metal_pipeline = unsafe { hal_device.metal_rust_render_pipeline(&hal_render) };
+        let metal_render_state = unsafe { hal_device.metal_rust_render_state(&hal_render) }
+            .expect("import wgpu render state");
+        assert!(metal_render_state.depth_stencil.is_some());
+        drop(hal_render);
+        // SAFETY: the pipeline was created by this device and both remain
+        // alive through the Metal 4 submission.
+        let hal_pipeline = unsafe { wgpu_cull_pipeline.as_hal::<wgpu::hal::api::Metal>() }
+            .expect("wgpu Metal compute pipeline");
+        let visibility_slot = hal_pipeline
+            .interop_buffer_slot(0, 0)
+            .expect("visibility slot");
+        let indirect_slot = hal_pipeline
+            .interop_buffer_slot(0, 1)
+            .expect("indirect slot");
+        let workgroup = hal_pipeline.interop_workgroup_size();
+        let (sizes_slot, sizes_layout) = hal_pipeline.interop_buffer_sizes().expect("sizes slot");
+        assert_eq!(sizes_layout.len(), 2);
+        let cull_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal_pipeline) };
+        drop(hal_pipeline);
         let metal_target = metal_rust::Texture::from_ffi_texture(
             unsafe { retain_wgpu_metal_texture(&target) }.expect("retain wgpu render target"),
         );
+        // SAFETY: both views and textures remain live through the synchronized Metal work.
+        let metal_depth = {
+            let view = unsafe { depth_view.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+            unsafe { hal_device.metal_rust_texture_view(&view) }.unwrap()
+        };
         let metal_indices = {
             // SAFETY: the guard borrows a live buffer from this device.
             let hal_buffer = unsafe { index_buffer.as_hal::<wgpu::hal::api::Metal>() }
                 .expect("wgpu Metal index buffer");
             // SAFETY: it belongs to `hal_device` and stays alive through GPU completion.
             unsafe { hal_device.metal_rust_buffer(&hal_buffer) }.expect("retain wgpu index buffer")
+        };
+        let metal_vertices = {
+            // SAFETY: both objects belong to this live device and remain live through completion.
+            let hal = unsafe { vertex_buffer.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+            unsafe { hal_device.metal_rust_buffer(&hal) }.unwrap()
         };
         let metal_indirect = {
             // SAFETY: the guard borrows a live buffer from this device.
@@ -636,6 +802,186 @@ mod tests {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let cull_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Metal 4 interop bind group"),
+            layout: &wgpu_cull_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: visibility_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: indirect_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        assert!(cull_group.belongs_to_device(&device));
+        // SAFETY: only inspect the borrowed group, do not destroy or submit while the guard lives.
+        let group_guard =
+            unsafe { cull_group.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal bind group");
+        drop(group_guard);
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampled = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        wgpu_queue.write_buffer(&uniform, 0, &1_f32.to_ne_bytes().repeat(4));
+        wgpu_queue.write_texture(
+            sampled.as_image_copy(),
+            &[0, 255, 0, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = sampled.create_view(&Default::default());
+        let sampled2 = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        wgpu_queue.write_texture(
+            sampled2.as_image_copy(),
+            &[255, 0, 0, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view2 = sampled2.create_view(&Default::default());
+        let sampler = device.create_sampler(&Default::default());
+        let mut layout_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        if packed_icb_test {
+            let mut texture_entry = layout_entries[1];
+            texture_entry.binding = 3;
+            layout_entries.push(texture_entry);
+            let mut sampler_entry = layout_entries[2];
+            sampler_entry.binding = 4;
+            layout_entries.push(sampler_entry);
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &layout_entries,
+        });
+        let mut group_entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ];
+        if packed_icb_test {
+            group_entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&view2),
+            });
+            group_entries.push(wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            });
+        }
+        let render_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &group_entries,
+        });
+        assert!(render_group.belongs_to_device(&device));
+        // SAFETY: the guard keeps all bindings live and no GPU work runs during this inspection.
+        let guard = unsafe { render_group.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        let vertex =
+            unsafe { guard.interop_render_resources(wgpu::naga::ShaderStage::Vertex) }.unwrap();
+        let fragment =
+            unsafe { guard.interop_render_resources(wgpu::naga::ShaderStage::Fragment) }.unwrap();
+        use wgpu::hal::metal::InteropBindGroupResource as Binding;
+        assert!(matches!(
+            vertex.first(),
+            Some(Binding::Buffer {
+                binding: 0,
+                offset: 0,
+                dynamic_index: None,
+                ..
+            })
+        ));
+        assert_eq!(vertex.len(), if packed_icb_test { 5 } else { 3 });
+        assert_eq!(fragment.len(), if packed_icb_test { 5 } else { 3 });
+        // SAFETY: the group and its wgpu resources remain live through GPU completion.
+        let imported_fragment = unsafe {
+            hal_device.metal_rust_render_bindings(&guard, wgpu::naga::ShaderStage::Fragment)
+        }
+        .unwrap();
+        assert_eq!(imported_fragment.len(), if packed_icb_test { 5 } else { 3 });
+        drop(guard);
         // SAFETY: the guard borrows a live buffer created by this wgpu device.
         let hal_visibility = unsafe { visibility_buffer.as_hal::<wgpu::hal::api::Metal>() }
             .expect("wgpu Metal visibility buffer");
@@ -648,12 +994,66 @@ mod tests {
         drop(hal_device);
 
         let mut table_descriptor = ArgumentTableDescriptor::new();
-        table_descriptor.set_max_buffer_bind_count(2).unwrap();
+        table_descriptor
+            .set_max_buffer_bind_count(
+                (visibility_slot.max(indirect_slot).max(sizes_slot) + 1) as usize,
+            )
+            .unwrap();
         let table = metal_device
             .new_mtl4_argument_table(&table_descriptor)
             .expect("Metal 4 culling argument table");
-        table.set_buffer(&metal_visibility, 0, 0).unwrap();
-        table.set_buffer(&metal_indirect, 0, 1).unwrap();
+        table
+            .set_buffer(&metal_visibility, 0, visibility_slot as usize)
+            .unwrap();
+        table
+            .set_buffer(&metal_indirect, 0, indirect_slot as usize)
+            .unwrap();
+        let sizes = metal_device
+            .new_buffer(sizes_layout.len() * 4, ResourceOptions::SHARED)
+            .expect("runtime array sizes buffer");
+        let sizes_bytes: Vec<u8> = sizes_layout
+            .iter()
+            .flat_map(|&(group, binding, element)| {
+                assert_eq!((group, element), (0, 0));
+                match binding {
+                    0 => 4_u32,
+                    1 => 40_u32,
+                    _ => panic!("unexpected binding"),
+                }
+                .to_ne_bytes()
+            })
+            .collect();
+        sizes
+            .write(0, &sizes_bytes)
+            .expect("write runtime array sizes");
+        table.set_buffer(&sizes, 0, sizes_slot as usize).unwrap();
+        // SAFETY: the original wgpu pipeline, bind group and resources stay live through
+        // the synchronized Metal 4 work; this group matches the shader bindings.
+        let vertex_groups: &[(u32, &wgpu::BindGroup)] = if packed_icb_test {
+            &[(0, &render_group)]
+        } else {
+            &[]
+        };
+        let vertex_table = unsafe {
+            sunrise_metalfx::metal4_culling::render_bindings(
+                &device,
+                &wgpu_render_pipeline,
+                vertex_groups,
+                &[(0, &vertex_buffer, 0, 24)],
+                wgpu::naga::ShaderStage::Vertex,
+            )
+        }
+        .expect("build Metal 4 vertex table from wgpu resources");
+        let fragment_table = unsafe {
+            sunrise_metalfx::metal4_culling::render_bindings(
+                &device,
+                &wgpu_render_pipeline,
+                &[(0, &render_group)],
+                &[],
+                wgpu::naga::ShaderStage::Fragment,
+            )
+        }
+        .expect("build Metal 4 fragment table from wgpu resources");
 
         let readback = metal_device
             .new_buffer((WIDTH * HEIGHT * 4) as usize, ResourceOptions::SHARED)
@@ -664,12 +1064,17 @@ mod tests {
         residency
             .add_allocations(&[
                 ResidencyAllocation::Texture(&metal_target),
+                ResidencyAllocation::Texture(&metal_depth),
                 ResidencyAllocation::Buffer(&metal_indices),
+                ResidencyAllocation::Buffer(&metal_vertices),
                 ResidencyAllocation::Buffer(&metal_indirect),
                 ResidencyAllocation::Buffer(&metal_visibility),
+                ResidencyAllocation::Buffer(&sizes),
                 ResidencyAllocation::Buffer(&readback),
             ])
             .expect("add imported wgpu resources to residency set");
+        vertex_table.add_to_residency(&residency).unwrap();
+        fragment_table.add_to_residency(&residency).unwrap();
         residency.commit().expect("commit residency set");
         let metal_queue = metal_device
             .new_mtl4_command_queue()
@@ -680,15 +1085,38 @@ mod tests {
 
         let render_pass = RenderPassDescriptor::new().unwrap();
         render_pass
-            .set_color_attachment(
-                0,
-                &metal_target,
-                metal_rust::metal::ClearColor::new(0.0, 0.0, 0.0, 1.0),
-            )
-            .expect("configure Metal 4 color target");
-        for visible in [1_u32, 0] {
+            .set_color_attachment_load(0, &metal_target)
+            .expect("load wgpu color target");
+        render_pass
+            .set_depth32_attachment_load(&metal_depth)
+            .expect("load wgpu depth target");
+        for (visible, initial_depth) in [(1_u32, 0.6_f32), (0, 0.6), (1, 0.0)] {
             wgpu_queue.write_buffer(&visibility_buffer, 0, &visible.to_ne_bytes());
-            wgpu_queue.submit([]);
+            let mut clear = device.create_command_encoder(&Default::default());
+            {
+                let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("initialize color and depth before Metal 4"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(initial_depth),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            wgpu_queue.submit([clear.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("wait for wgpu visibility upload before Metal 4");
@@ -714,7 +1142,10 @@ mod tests {
                 .set_argument_table(Some(&table))
                 .expect("bind visibility and indirect buffers");
             compute
-                .dispatch_threads(Size::new(1, 1, 1), Size::new(1, 1, 1))
+                .dispatch_threads(
+                    Size::new(1, 1, 1),
+                    Size::new(workgroup[0], workgroup[1], workgroup[2]),
+                )
                 .expect("run GPU culling and generate indirect arguments");
             compute
                 .update_fence(&fence, Stages::StageDispatch)
@@ -730,6 +1161,34 @@ mod tests {
             render
                 .set_render_pipeline_state(&metal_pipeline)
                 .expect("bind Metal 4 render pipeline");
+            render.set_cull_mode(metal_render_state.cull_mode).unwrap();
+            render
+                .set_front_facing_winding(metal_render_state.front_winding)
+                .unwrap();
+            render
+                .set_triangle_fill_mode(metal_render_state.fill_mode)
+                .unwrap();
+            if let Some(clip) = metal_render_state.depth_clip {
+                render.set_depth_clip_mode(clip).unwrap();
+            }
+            render
+                .set_depth_stencil_state(metal_render_state.depth_stencil.as_ref())
+                .unwrap();
+            if let Some((bias, slope, clamp)) = metal_render_state.depth_bias {
+                render.set_depth_bias(bias, slope, clamp).unwrap();
+            }
+            render
+                .set_argument_table(
+                    Some(&vertex_table.table),
+                    metal_rust::metal::RenderStages::RenderStageVertex,
+                )
+                .expect("bind imported wgpu vertex buffer");
+            render
+                .set_argument_table(
+                    Some(&fragment_table.table),
+                    metal_rust::metal::RenderStages::RenderStageFragment,
+                )
+                .expect("bind imported wgpu fragment resources");
             render
                 .draw_indexed_primitives_indirect(
                     metal_rust::PrimitiveType::Triangle,
@@ -779,19 +1238,1368 @@ mod tests {
                 .read(0, (WIDTH * HEIGHT * 4) as usize)
                 .expect("read Metal 4 rendered pixels");
             let center = (((HEIGHT / 2) * WIDTH + WIDTH / 2) * 4) as usize;
-            let expected = if visible == 0 {
-                [0, 0, 0, 255]
+            let expected = if visible == 0 || initial_depth == 0.0 {
+                [0, 0, 255, 255]
             } else {
                 [0, 255, 0, 255]
             };
             assert_eq!(
                 &pixels[center..center + 4],
                 &expected,
-                "GPU visibility value {visible} should control the indexed indirect draw"
+                "visibility {visible} and depth {initial_depth} should control the indexed indirect draw"
+            );
+        }
+        let indices32 = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 12,
+            usage: wgpu::BufferUsages::INDEX,
+            mapped_at_creation: true,
+        });
+        indices32
+            .slice(..)
+            .get_mapped_range_mut()
+            .unwrap()
+            .copy_from_slice(
+                &[0_u32, 1, 2]
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect::<Vec<_>>(),
+            );
+        indices32.unmap();
+        // The first page contains a culled draw; the second must draw from
+        // the next argument record, so drawing only page zero cannot pass.
+        wgpu_queue.write_buffer(&indirect_buffer, 0, &0_u32.to_ne_bytes());
+        let mut producer = device.create_command_encoder(&Default::default());
+        {
+            let _pass = producer.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.6),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+        }
+        // SAFETY: all wgpu objects remain live; the helper waits for its producer and native draw.
+        unsafe {
+            sunrise_metalfx::metal4_terrain::draw_after_wgpu(
+                &device,
+                &wgpu_queue,
+                producer.finish(),
+                &target_view,
+                &depth_view,
+                &[&wgpu_render_pipeline, &wgpu_render_pipeline],
+                &render_group,
+                &indices32,
+                &indirect_buffer,
+                &vertex_buffer,
+                &[
+                    sunrise_metalfx::metal4_terrain::Page {
+                        vertices: &vertex_buffer,
+                        group: None,
+                        first: 0,
+                        count: 1,
+                    },
+                    sunrise_metalfx::metal4_terrain::Page {
+                        vertices: &vertex_buffer,
+                        group: None,
+                        first: 1,
+                        count: 1,
+                    },
+                ],
+                packed_icb_test,
+            )
+        }
+        .expect("render with the terrain handoff executor");
+        if packed_icb_test {
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain ICB executor readback"),
+                size: 256 * u64::from(HEIGHT),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+            wgpu_queue.submit([copy.finish()]);
+            let (send, recv) = std::sync::mpsc::channel();
+            wgpu::util::DownloadBuffer::read_buffer(
+                &device,
+                &wgpu_queue,
+                &readback.slice(..),
+                move |data| send.send(data.unwrap().to_vec()).unwrap(),
+            );
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let pixels = recv.recv().unwrap();
+            let center = (HEIGHT as usize / 2) * 256 + (WIDTH as usize / 2) * 4;
+            assert_eq!(
+                &pixels[center..center + 4],
+                &[0, 255, 0, 255],
+                "the terrain ICB executor must draw before the independent ICB test"
+            );
+
+            // Run a second frame with both pages culled. This also exercises
+            // reuse of the cached encoder pipeline without retaining commands.
+            wgpu_queue.write_buffer(&indirect_buffer, 20, &0_u32.to_ne_bytes());
+            let mut clear = device.create_command_encoder(&Default::default());
+            {
+                let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear before all-culled ICB frame"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.6),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            // SAFETY: the same live resources and synchronized ownership apply to this frame.
+            unsafe {
+                sunrise_metalfx::metal4_terrain::draw_after_wgpu(
+                    &device,
+                    &wgpu_queue,
+                    clear.finish(),
+                    &target_view,
+                    &depth_view,
+                    &[&wgpu_render_pipeline],
+                    &render_group,
+                    &indices32,
+                    &indirect_buffer,
+                    &vertex_buffer,
+                    &[
+                        sunrise_metalfx::metal4_terrain::Page {
+                            vertices: &vertex_buffer,
+                            group: None,
+                            first: 0,
+                            count: 1,
+                        },
+                        sunrise_metalfx::metal4_terrain::Page {
+                            vertices: &vertex_buffer,
+                            group: None,
+                            first: 1,
+                            count: 1,
+                        },
+                    ],
+                    true,
+                )
+            }
+            .expect("render all-culled ICB frame");
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+            wgpu_queue.submit([copy.finish()]);
+            let (send, recv) = std::sync::mpsc::channel();
+            wgpu::util::DownloadBuffer::read_buffer(
+                &device,
+                &wgpu_queue,
+                &readback.slice(..),
+                move |data| send.send(data.unwrap().to_vec()).unwrap(),
+            );
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let pixels = recv.recv().unwrap();
+            assert_eq!(
+                &pixels[center..center + 4],
+                &[0, 0, 255, 255],
+                "an all-culled ICB frame must preserve the clear color"
+            );
+
+            let split_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ICB distinct terrain passes"),
+                source: wgpu::ShaderSource::Wgsl("@group(0) @binding(1) var image: texture_2d<f32>; @group(0) @binding(2) var image_sampler: sampler; @group(0) @binding(3) var image2: texture_2d<f32>; @group(0) @binding(4) var image_sampler2: sampler; @group(1) @binding(0) var<storage, read> flags: array<u32>; @vertex fn vs_opaque(@location(0) p: vec2<f32>, @location(1) origin: vec4<f32>, @builtin(instance_index) i: u32, @builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> { return vec4(p + origin.xy + vec2(select(8., 0., i == 7u && flags[v] == 1u), 0.), 0., 1.); } @vertex fn vs_cutout(@location(0) p: vec2<f32>, @location(1) origin: vec4<f32>, @builtin(instance_index) i: u32, @builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> { return vec4(p + origin.xy + vec2(select(8., 0., i == 7u && flags[v] == 2u), 0.), 0., 1.); } @fragment fn opaque(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> { if p.x >= 8.0 { discard; } return textureSample(image2, image_sampler2, vec2(0.5)); } @fragment fn cutout(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> { if p.x < 8.0 { discard; } return textureSample(image, image_sampler, vec2(0.5)); }".into()),
+            });
+            let instance_origins = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ICB nonzero base-instance origins"),
+                size: 8 * 16,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: true,
+            });
+            {
+                let mut data = [0_u8; 8 * 16];
+                for i in 0..7 {
+                    data[i * 16..i * 16 + 4].copy_from_slice(&8_f32.to_ne_bytes());
+                }
+                instance_origins
+                    .slice(..)
+                    .get_mapped_range_mut()
+                    .unwrap()
+                    .copy_from_slice(&data);
+            }
+            instance_origins.unmap();
+            let offset_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ICB nonzero base-vertex test"),
+                size: 72,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: true,
+            });
+            let shifted_vertices = [
+                8_f32, 8., 8., 8., 8., 8., -1., -1., 3., -1., -1., 3., -1., -1., 3., -1., -1., 3.,
+            ];
+            let data: Vec<u8> = shifted_vertices
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            offset_vertices
+                .slice(..)
+                .get_mapped_range_mut()
+                .unwrap()
+                .copy_from_slice(&data);
+            offset_vertices.unmap();
+            let offset_indices = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ICB nonzero index-offset test"),
+                size: 36,
+                usage: wgpu::BufferUsages::INDEX,
+                mapped_at_creation: true,
+            });
+            let data: Vec<u8> = [0_u32, 0, 0, 0, 1, 2, 3, 4, 5]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            offset_indices
+                .slice(..)
+                .get_mapped_range_mut()
+                .unwrap()
+                .copy_from_slice(&data);
+            offset_indices.unmap();
+            let split_pipeline = |vertex, fragment| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("wgpu render pipeline for Metal 4 interop"),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &split_shader,
+                        entry_point: Some(vertex),
+                        compilation_options: Default::default(),
+                        buffers: &[
+                            Some(wgpu::VertexBufferLayout {
+                                array_stride: 8,
+                                step_mode: wgpu::VertexStepMode::Vertex,
+                                attributes: &[wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x2,
+                                    offset: 0,
+                                    shader_location: 0,
+                                }],
+                            }),
+                            Some(wgpu::VertexBufferLayout {
+                                array_stride: 16,
+                                step_mode: wgpu::VertexStepMode::Instance,
+                                attributes: &[wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x4,
+                                    offset: 0,
+                                    shader_location: 1,
+                                }],
+                            }),
+                        ],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &split_shader,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let opaque = split_pipeline("vs_opaque", "opaque");
+            let cutout = split_pipeline("vs_cutout", "cutout");
+            let flags = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ICB terrain page flags"),
+                size: 9 * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: true,
+            });
+            let flags_bytes: Vec<u8> = [0_u32, 0, 0, 1, 1, 1, 2, 2, 2]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            flags
+                .slice(..)
+                .get_mapped_range_mut()
+                .unwrap()
+                .copy_from_slice(&flags_bytes);
+            flags.unmap();
+            let page_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ICB terrain page group"),
+                layout: &opaque.get_bind_group_layout(1),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: flags.as_entire_binding(),
+                }],
+            });
+            wgpu_queue.write_buffer(&indirect_buffer, 20, &6_u32.to_ne_bytes());
+            wgpu_queue.write_buffer(&indirect_buffer, 28, &3_u32.to_ne_bytes());
+            wgpu_queue.write_buffer(&indirect_buffer, 32, &3_i32.to_ne_bytes());
+            wgpu_queue.write_buffer(&indirect_buffer, 36, &7_u32.to_ne_bytes());
+            let mut clear = device.create_command_encoder(&Default::default());
+            {
+                let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear before two ICB pipelines"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.6),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            // SAFETY: the resources remain live and both queues are synchronized by the helper.
+            unsafe {
+                sunrise_metalfx::metal4_terrain::draw_after_wgpu(
+                    &device,
+                    &wgpu_queue,
+                    clear.finish(),
+                    &target_view,
+                    &depth_view,
+                    &[&opaque, &cutout],
+                    &render_group,
+                    &offset_indices,
+                    &indirect_buffer,
+                    &instance_origins,
+                    &[sunrise_metalfx::metal4_terrain::Page {
+                        vertices: &offset_vertices,
+                        group: Some(&page_group),
+                        first: 1,
+                        count: 1,
+                    }],
+                    true,
+                )
+            }
+            .expect("render distinct ICB terrain passes");
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+            wgpu_queue.submit([copy.finish()]);
+            let (send, recv) = std::sync::mpsc::channel();
+            wgpu::util::DownloadBuffer::read_buffer(
+                &device,
+                &wgpu_queue,
+                &readback.slice(..),
+                move |data| send.send(data.unwrap().to_vec()).unwrap(),
+            );
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let pixels = recv.recv().unwrap();
+            let left = (HEIGHT as usize / 2) * 256 + 4 * 4;
+            let right = (HEIGHT as usize / 2) * 256 + 12 * 4;
+            assert_eq!(
+                &pixels[left..left + 4],
+                &[255, 0, 0, 255],
+                "opaque ICB pass"
+            );
+            assert_eq!(
+                &pixels[right..right + 4],
+                &[0, 255, 0, 255],
+                "cutout ICB pass"
+            );
+        }
+        if icb_test {
+            wgpu_queue.write_buffer(&indirect_buffer, 0, &3_u32.to_ne_bytes());
+            wgpu_queue.submit([]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            use metal_rust::metal::{
+                ArgumentDescriptor, BindingAccess, DataType, IndirectCommandBufferDescriptor,
+                IndirectCommandType,
+            };
+            use metal_rust::metal4::{
+                CompilerDescriptor, ComputePipelineDescriptor, LibraryDescriptor,
+                LibraryFunctionDescriptor,
+            };
+            let compiler = metal_device
+                .new_mtl4_compiler(&CompilerDescriptor::new().unwrap())
+                .unwrap();
+            let source = LibraryDescriptor::new().unwrap();
+            source.set_source("#include <metal_stdlib>\nusing namespace metal;\nstruct ICB { command_buffer commands [[id(0)]]; };\nstruct Draw { uint count; uint instances; uint first; int base_vertex; uint base_instance; };\nkernel void encode(device ICB& icb [[buffer(0)]], device const Draw* draws [[buffer(1)]], device const uint* indices [[buffer(2)]], uint i [[thread_position_in_grid]]) { Draw d = draws[i]; if (d.count > 0 && d.instances > 0) { render_command command(icb.commands, i); command.draw_indexed_primitives(primitive_type::triangle, d.count, indices + d.first, d.instances, d.base_vertex, d.base_instance); } }").unwrap();
+            let library = compiler
+                .new_library(&source)
+                .expect("compile GPU ICB encoder library");
+            let function = LibraryFunctionDescriptor::new().unwrap();
+            function.set_library(Some(&library)).unwrap();
+            function.set_name("encode").unwrap();
+            let descriptor = ComputePipelineDescriptor::new().unwrap();
+            descriptor
+                .set_compute_function_descriptor(Some(&function.as_function_descriptor()))
+                .unwrap();
+            let encoder_pipeline = compiler
+                .new_compute_pipeline(&descriptor, None, None)
+                .unwrap();
+            let icb_descriptor = IndirectCommandBufferDescriptor::new().unwrap();
+            icb_descriptor
+                .set_command_types(IndirectCommandType::IndirectCommandTypeDrawIndexed)
+                .unwrap();
+            icb_descriptor.set_inherit_pipeline_state(true).unwrap();
+            icb_descriptor.set_inherit_buffers(true).unwrap();
+            let icb = metal_device
+                .new_indirect_command_buffer(&icb_descriptor, 1, ResourceOptions::default())
+                .unwrap();
+            let argument = ArgumentDescriptor::new().unwrap();
+            argument.set_index(0).unwrap();
+            argument
+                .set_data_type(DataType::DataTypeIndirectCommandBuffer)
+                .unwrap();
+            argument
+                .set_access(BindingAccess::BindingAccessReadWrite)
+                .unwrap();
+            let argument_encoder = metal_device.new_argument_encoder(&[argument]).unwrap();
+            let icb_argument = metal_device
+                .new_buffer(
+                    argument_encoder.encoded_length().unwrap(),
+                    ResourceOptions::SHARED,
+                )
+                .unwrap();
+            argument_encoder
+                .set_argument_buffer(&icb_argument, 0)
+                .unwrap();
+            argument_encoder
+                .set_indirect_command_buffer(Some(&icb), 0)
+                .unwrap();
+            let metal_indices32 = {
+                let dev = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+                let buffer = unsafe { indices32.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+                unsafe { dev.metal_rust_buffer(&buffer) }.unwrap()
+            };
+            let mut desc = ArgumentTableDescriptor::new();
+            desc.set_max_buffer_bind_count(3).unwrap();
+            let icb_table = metal_device.new_mtl4_argument_table(&desc).unwrap();
+            icb_table.set_buffer(&icb_argument, 0, 0).unwrap();
+            icb_table.set_buffer(&metal_indirect, 0, 1).unwrap();
+            icb_table.set_buffer(&metal_indices32, 0, 2).unwrap();
+            residency
+                .add_allocations(&[
+                    ResidencyAllocation::IndirectCommandBuffer(&icb),
+                    ResidencyAllocation::Buffer(&icb_argument),
+                    ResidencyAllocation::Buffer(&metal_indices32),
+                ])
+                .unwrap();
+            residency.commit().unwrap();
+            for visible in [0_u32, 1] {
+                wgpu_queue.write_buffer(&visibility_buffer, 0, &visible.to_ne_bytes());
+                let mut clear = device.create_command_encoder(&Default::default());
+                {
+                    let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target_view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.6),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                }
+                wgpu_queue.submit([clear.finish()]);
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                let allocator = metal_device.new_mtl4_command_allocator().unwrap();
+                let fence = metal_device.new_fence().unwrap();
+                let mut commands = metal_device
+                    .new_mtl4_command_buffer()
+                    .unwrap()
+                    .begin(&allocator, None)
+                    .unwrap();
+                let reset = commands.compute_encoder().unwrap();
+                reset.reset_commands(&icb, 0..1).unwrap();
+                reset.update_fence(&fence, Stages::StageBlit).unwrap();
+                reset.end().unwrap();
+                let cull = commands.compute_encoder().unwrap();
+                cull.wait_for_fence(&fence, Stages::StageDispatch).unwrap();
+                cull.set_compute_pipeline_state(&cull_pipeline).unwrap();
+                cull.set_argument_table(Some(&table)).unwrap();
+                cull.dispatch_threads(
+                    Size::new(1, 1, 1),
+                    Size::new(workgroup[0], workgroup[1], workgroup[2]),
+                )
+                .unwrap();
+                cull.update_fence(&fence, Stages::StageDispatch).unwrap();
+                cull.end().unwrap();
+                let compute = commands.compute_encoder().unwrap();
+                compute
+                    .wait_for_fence(&fence, Stages::StageDispatch)
+                    .unwrap();
+                compute
+                    .set_compute_pipeline_state(&encoder_pipeline)
+                    .unwrap();
+                compute.set_argument_table(Some(&icb_table)).unwrap();
+                compute
+                    .dispatch_threads(Size::new(1, 1, 1), Size::new(1, 1, 1))
+                    .unwrap();
+                compute.update_fence(&fence, Stages::StageDispatch).unwrap();
+                compute.end().unwrap();
+                let render = commands.render_encoder(&render_pass, None).unwrap();
+                render.wait_for_fence(&fence, Stages::StageVertex).unwrap();
+                render.set_render_pipeline_state(&metal_pipeline).unwrap();
+                render
+                    .set_depth_stencil_state(metal_render_state.depth_stencil.as_ref())
+                    .unwrap();
+                render
+                    .set_argument_table(
+                        Some(&vertex_table.table),
+                        metal_rust::metal::RenderStages::RenderStageVertex,
+                    )
+                    .unwrap();
+                render
+                    .set_argument_table(
+                        Some(&fragment_table.table),
+                        metal_rust::metal::RenderStages::RenderStageFragment,
+                    )
+                    .unwrap();
+                render
+                    .execute_commands(&icb, 0..1)
+                    .expect("execute GPU-encoded indexed ICB");
+                render.update_fence(&fence, Stages::StageFragment).unwrap();
+                render.end().unwrap();
+                let copy = commands.compute_encoder().unwrap();
+                copy.wait_for_fence(&fence, Stages::StageBlit).unwrap();
+                copy.copy_texture_to_buffer(
+                    &metal_target,
+                    TextureRegionSelection {
+                        slice: 0,
+                        level: 0,
+                        region: Region::new_2d(0, 0, WIDTH as usize, HEIGHT as usize),
+                    },
+                    &readback,
+                    BufferImageLayout {
+                        offset: 0,
+                        bytes_per_row: WIDTH as usize * 4,
+                        bytes_per_image: (WIDTH * HEIGHT * 4) as usize,
+                    },
+                    None,
+                )
+                .unwrap();
+                copy.end().unwrap();
+                metal_queue
+                    .submit(vec![commands.end().unwrap()], None)
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+                let pixels = readback.read(0, (WIDTH * HEIGHT * 4) as usize).unwrap();
+                let center = (((HEIGHT / 2) * WIDTH + WIDTH / 2) * 4) as usize;
+                let expected = if visible == 0 {
+                    [0, 0, 255, 255]
+                } else {
+                    [0, 255, 0, 255]
+                };
+                assert_eq!(
+                    &pixels[center..center + 4],
+                    &expected,
+                    "GPU-generated ICB visibility {visible}"
+                );
+            }
+            eprintln!(
+                "HARDWARE_PASS: wgpu culling arguments generated Metal 4 ICB indexed draws; visible and culled pixels matched"
+            );
+            // The native ICB path accepts textures and samplers through an argument buffer,
+            // while the wgpu pipeline probe above exposes them directly to the fragment stage.
+            use metal_rust::metal::TextureType;
+            use metal_rust::metal4::{
+                IndirectCommandBufferSupportState, RenderPipelineBuildDescriptor,
+                RenderPipelineDescriptor,
+            };
+            use wgpu::hal::metal::MetalRustBindGroupResource as NativeBinding;
+            let texture = imported_fragment
+                .iter()
+                .find_map(|entry| match entry {
+                    NativeBinding::Texture {
+                        binding: 1,
+                        texture,
+                    } => Some(texture),
+                    _ => None,
+                })
+                .unwrap();
+            let sampler = imported_fragment
+                .iter()
+                .find_map(|entry| match entry {
+                    NativeBinding::Sampler {
+                        binding: 2,
+                        sampler,
+                    } => Some(sampler),
+                    _ => None,
+                })
+                .unwrap();
+            let tex_arg = ArgumentDescriptor::new().unwrap();
+            tex_arg.set_index(0).unwrap();
+            tex_arg.set_data_type(DataType::DataTypeTexture).unwrap();
+            tex_arg.set_texture_type(TextureType::D2).unwrap();
+            tex_arg
+                .set_access(BindingAccess::BindingAccessReadOnly)
+                .unwrap();
+            let samp_arg = ArgumentDescriptor::new().unwrap();
+            samp_arg.set_index(1).unwrap();
+            samp_arg.set_data_type(DataType::DataTypeSampler).unwrap();
+            let frag_encoder = metal_device
+                .new_argument_encoder(&[tex_arg, samp_arg])
+                .unwrap();
+            let frag_buffer = metal_device
+                .new_buffer(
+                    frag_encoder.encoded_length().unwrap(),
+                    ResourceOptions::SHARED,
+                )
+                .unwrap();
+            frag_encoder.set_argument_buffer(&frag_buffer, 0).unwrap();
+            frag_encoder.set_texture(Some(texture), 0).unwrap();
+            frag_encoder.set_sampler_state(Some(sampler), 1).unwrap();
+            let texture_source = LibraryDescriptor::new().unwrap();
+            texture_source.set_source("#include <metal_stdlib>\nusing namespace metal;\nstruct FragmentArgs { texture2d<float> image [[id(0)]]; sampler image_sampler [[id(1)]]; };\nvertex float4 vert(uint i [[vertex_id]]) { float2 p = i == 0 ? float2(-1,-1) : (i == 1 ? float2(3,-1) : float2(-1,3)); return float4(p,0,1); }\nfragment float4 frag(constant FragmentArgs& a [[buffer(0)]]) { return a.image.sample(a.image_sampler, float2(0.5)); }").unwrap();
+            let texture_library = compiler.new_library(&texture_source).unwrap();
+            let vertex = LibraryFunctionDescriptor::new().unwrap();
+            vertex.set_library(Some(&texture_library)).unwrap();
+            vertex.set_name("vert").unwrap();
+            let fragment = LibraryFunctionDescriptor::new().unwrap();
+            fragment.set_library(Some(&texture_library)).unwrap();
+            fragment.set_name("frag").unwrap();
+            let render_descriptor = RenderPipelineDescriptor::new().unwrap();
+            render_descriptor
+                .set_vertex_function_descriptor(Some(&vertex.as_function_descriptor()))
+                .unwrap();
+            render_descriptor
+                .set_fragment_function_descriptor(Some(&fragment.as_function_descriptor()))
+                .unwrap();
+            render_descriptor
+                .set_support_indirect_command_buffers(
+                    IndirectCommandBufferSupportState::IndirectCommandBufferSupportStateEnabled,
+                )
+                .unwrap();
+            render_descriptor
+                .color_attachments()
+                .unwrap()
+                .unwrap()
+                .attachment(0)
+                .unwrap()
+                .unwrap()
+                .set_pixel_format(metal_rust::PixelFormat::RGBA8_UNORM)
+                .unwrap();
+            let texture_pipeline = compiler
+                .new_render_pipeline(
+                    RenderPipelineBuildDescriptor::Render(&render_descriptor),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let mut frag_desc = ArgumentTableDescriptor::new();
+            frag_desc.set_max_buffer_bind_count(1).unwrap();
+            let frag_table = metal_device.new_mtl4_argument_table(&frag_desc).unwrap();
+            frag_table.set_buffer(&frag_buffer, 0, 0).unwrap();
+            residency
+                .add_allocations(&[
+                    ResidencyAllocation::Buffer(&frag_buffer),
+                    ResidencyAllocation::Texture(texture),
+                ])
+                .unwrap();
+            residency.commit().unwrap();
+            let mut clear = device.create_command_encoder(&Default::default());
+            {
+                let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            wgpu_queue.submit([clear.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let texture_pass = RenderPassDescriptor::new().unwrap();
+            texture_pass
+                .set_color_attachment_load(0, &metal_target)
+                .unwrap();
+            let allocator = metal_device.new_mtl4_command_allocator().unwrap();
+            let mut commands = metal_device
+                .new_mtl4_command_buffer()
+                .unwrap()
+                .begin(&allocator, None)
+                .unwrap();
+            let render = commands.render_encoder(&texture_pass, None).unwrap();
+            render.set_render_pipeline_state(&texture_pipeline).unwrap();
+            render
+                .set_argument_table(
+                    Some(&frag_table),
+                    metal_rust::metal::RenderStages::RenderStageFragment,
+                )
+                .unwrap();
+            render.execute_commands(&icb, 0..1).unwrap();
+            render.end().unwrap();
+            metal_queue
+                .submit(vec![commands.end().unwrap()], None)
+                .unwrap()
+                .wait()
+                .unwrap();
+        }
+        let pixels_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * u64::from(HEIGHT),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut copy = device.create_command_encoder(&Default::default());
+        copy.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &pixels_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(HEIGHT),
+                },
+            },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+        wgpu_queue.submit([copy.finish()]);
+        let (send, recv) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(
+            &device,
+            &wgpu_queue,
+            &pixels_buffer.slice(..),
+            move |data| send.send(data.unwrap().to_vec()).unwrap(),
+        );
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pixels = recv.recv().unwrap();
+        let center = (HEIGHT as usize / 2) * 256 + (WIDTH as usize / 2) * 4;
+        assert_eq!(
+            &pixels[center..center + 4],
+            &[0, 255, 0, 255],
+            "terrain handoff pixel"
+        );
+        if icb_test {
+            eprintln!(
+                "HARDWARE_PASS: GPU-generated ICB sampled a wgpu texture through a Metal 4 argument buffer"
+            );
+        }
+        if packed_icb_test {
+            eprintln!(
+                "HARDWARE_PASS: wgpu-generated textured pipeline rendered GPU-generated ICB draws through packed vertex and fragment resources"
             );
         }
         eprintln!(
             "HARDWARE_PASS: Metal 4 GPU culling wrote a wgpu-owned indirect buffer; visible and culled draws matched pixel readback"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a macOS Metal adapter"]
+    fn metal_terrain_culling_reports_interop_layouts() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Metal adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("Metal device");
+        let entries: Vec<_> = (0..9)
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: if binding == 0 {
+                        wgpu::BufferBindingType::Uniform
+                    } else {
+                        wgpu::BufferBindingType::Storage {
+                            read_only: matches!(binding, 2 | 3 | 8),
+                        }
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            })
+            .collect();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain culling test layout"),
+            entries: &entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain culling test pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Sunrise terrain culling"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../sunrise-client-render/src/gfx/gpu_culling.wgsl").into(),
+            ),
+        });
+        for name in ["apply", "cull", "scan", "scatter", "pad_draws"] {
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            // SAFETY: the guard only reads metadata and the pipeline remains owned by wgpu.
+            let hal =
+                unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }.expect("Metal pipeline");
+            let slots: Vec<_> = (0..9)
+                .map(|binding| hal.interop_buffer_slot(0, binding).expect("binding slot"))
+                .collect();
+            let mut unique = slots.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(slots.len(), unique.len(), "{name}: duplicate slots");
+            let workgroup = hal.interop_workgroup_size();
+            let threadgroup_memory = hal.interop_threadgroup_memory_sizes().to_vec();
+            assert!(workgroup.into_iter().all(|axis| axis > 0));
+            let (sizes_slot, sizes) = hal.interop_buffer_sizes().expect("sizes slot");
+            assert!(!slots.contains(&sizes_slot));
+            for &(group, binding, element) in &sizes {
+                assert_eq!((group, element), (0, 0));
+                assert!(hal.interop_buffer_slot(group, binding).is_some());
+            }
+            {
+                use metal_rust::metal::{ResidencyAllocation, ResidencySetDescriptor, Size};
+                use metal_rust::metal4::ArgumentTableDescriptor;
+                // SAFETY: both HAL guards refer to objects owned by the same live wgpu device.
+                let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+                let metal_device = hal_device.metal_rust_facade_device();
+                let metal_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal) };
+                let lengths = [256_usize, 80, 20, 96, 64, 80, 16, 44, 4];
+                let buffers: Vec<_> = lengths
+                    .iter()
+                    .map(|&length| {
+                        metal_device
+                            .new_buffer(length, ResourceOptions::SHARED)
+                            .unwrap()
+                    })
+                    .collect();
+                buffers[0].write(4, &1_u32.to_ne_bytes()).unwrap();
+                let record: Vec<u8> = (0..20_u32).flat_map(|n| (n + 100).to_ne_bytes()).collect();
+                buffers[3].write(16, &record).unwrap();
+                if name == "cull" {
+                    buffers[0].write(0, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[0].write(8, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[0].write(20, &2_u32.to_ne_bytes()).unwrap();
+                    for offset in [48, 52, 56] {
+                        buffers[0].write(offset, &1_u32.to_ne_bytes()).unwrap();
+                    }
+                    let mut section = vec![0_u8; 80];
+                    section[20..24].copy_from_slice(&1_u32.to_ne_bytes());
+                    section[24..28].copy_from_slice(&0x8000_0000_u32.to_ne_bytes());
+                    buffers[1].write(0, &section).unwrap();
+                }
+                if matches!(name, "scan" | "scatter" | "pad_draws") {
+                    buffers[0].write(0, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[0].write(8, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[0].write(12, &3_u32.to_ne_bytes()).unwrap();
+                    buffers[2].write(16, &4_u32.to_ne_bytes()).unwrap();
+                }
+                if name == "scan" {
+                    buffers[4].write(56, &1_u32.to_ne_bytes()).unwrap();
+                }
+                if name == "scatter" {
+                    buffers[1].write(16, &4_u32.to_ne_bytes()).unwrap();
+                    buffers[7].write(0, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[7].write(8, &1_u32.to_ne_bytes()).unwrap();
+                }
+                if name == "pad_draws" {
+                    buffers[4].write(48, &1_u32.to_ne_bytes()).unwrap();
+                    buffers[5].write(0, &[0xff; 80]).unwrap();
+                }
+                let size_bytes: Vec<u8> = sizes
+                    .iter()
+                    .flat_map(|&(_, binding, _)| (lengths[binding as usize] as u32).to_ne_bytes())
+                    .collect();
+                let size_buffer = metal_device
+                    .new_buffer(size_bytes.len(), ResourceOptions::SHARED)
+                    .unwrap();
+                size_buffer.write(0, &size_bytes).unwrap();
+                let mut table_desc = ArgumentTableDescriptor::new();
+                table_desc
+                    .set_max_buffer_bind_count((sizes_slot + 1) as usize)
+                    .unwrap();
+                let table = metal_device.new_mtl4_argument_table(&table_desc).unwrap();
+                for (binding, buffer) in buffers.iter().enumerate() {
+                    table
+                        .set_buffer(buffer, 0, slots[binding] as usize)
+                        .unwrap();
+                }
+                table
+                    .set_buffer(&size_buffer, 0, sizes_slot as usize)
+                    .unwrap();
+                let residency = metal_device
+                    .new_residency_set(&ResidencySetDescriptor::new().unwrap())
+                    .unwrap();
+                for buffer in buffers.iter().chain(std::iter::once(&size_buffer)) {
+                    residency
+                        .add_allocations(&[ResidencyAllocation::Buffer(buffer)])
+                        .unwrap();
+                }
+                residency.commit().unwrap();
+                let queue = metal_device.new_mtl4_command_queue().unwrap();
+                queue.add_residency_set(&residency).unwrap();
+                let allocator = metal_device.new_mtl4_command_allocator().unwrap();
+                let mut command = metal_device
+                    .new_mtl4_command_buffer()
+                    .unwrap()
+                    .begin(&allocator, None)
+                    .unwrap();
+                let compute = command.compute_encoder().unwrap();
+                compute.set_compute_pipeline_state(&metal_pipeline).unwrap();
+                for (index, &size) in threadgroup_memory.iter().enumerate() {
+                    compute
+                        .set_threadgroup_memory_length(size.next_multiple_of(16) as usize, index)
+                        .unwrap();
+                }
+                compute.set_argument_table(Some(&table)).unwrap();
+                compute
+                    .dispatch_threads(
+                        Size::new(workgroup[0], 1, 1),
+                        Size::new(workgroup[0], workgroup[1], workgroup[2]),
+                    )
+                    .unwrap();
+                compute.end().unwrap();
+                queue
+                    .submit(vec![command.end().unwrap()], None)
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+                if name == "apply" {
+                    assert_eq!(buffers[1].read(0, record.len()).unwrap(), record);
+                    eprintln!(
+                        "HARDWARE_PASS: Metal 4 executed Sunrise terrain apply and copied the section record"
+                    );
+                } else if name == "cull" {
+                    assert_eq!(buffers[4].read(0, 4).unwrap(), 1_u32.to_ne_bytes());
+                    assert_eq!(buffers[7].read(0, 4).unwrap(), 1_u32.to_ne_bytes());
+                    eprintln!(
+                        "HARDWARE_PASS: Metal 4 executed Sunrise terrain cull and kept the visible section"
+                    );
+                } else if name == "scan" {
+                    assert_eq!(buffers[4].read(48, 4).unwrap(), 1_u32.to_ne_bytes());
+                    assert_eq!(buffers[4].read(56, 4).unwrap(), 0_u32.to_ne_bytes());
+                } else if name == "scatter" {
+                    let expected: Vec<u8> = [6_u32, 1, 0, 4, 0]
+                        .into_iter()
+                        .flat_map(u32::to_ne_bytes)
+                        .collect();
+                    assert_eq!(buffers[5].read(0, 20).unwrap(), expected);
+                } else {
+                    assert_eq!(buffers[5].read(0, 20).unwrap(), [0xff; 20]);
+                    assert_eq!(buffers[5].read(20, 60).unwrap(), [0; 60]);
+                }
+            }
+            eprintln!(
+                "{name}: slots={slots:?}, sizes={sizes_slot}:{sizes:?}, workgroup={workgroup:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires macOS Metal 4 hardware"]
+    fn metal4_terrain_culling_runs_all_stages_in_one_submission() {
+        use metal_rust::metal::{
+            IndexType, Region, ResidencyAllocation, ResidencySetDescriptor, Size, Stages,
+        };
+        use metal_rust::metal4::{
+            ArgumentTableDescriptor, BufferImageLayout, CompilerDescriptor, LibraryDescriptor,
+            LibraryFunctionDescriptor, RenderPassDescriptor, RenderPipelineBuildDescriptor,
+            RenderPipelineDescriptor, TextureRegionSelection,
+        };
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let entries: Vec<_> = (0..9)
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: if binding == 0 {
+                        wgpu::BufferBindingType::Uniform
+                    } else {
+                        wgpu::BufferBindingType::Storage {
+                            read_only: matches!(binding, 2 | 3 | 8),
+                        }
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            })
+            .collect();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &entries,
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../sunrise-client-render/src/gfx/gpu_culling.wgsl").into(),
+            ),
+        });
+        let pipelines: Vec<_> = ["apply", "cull", "scan", "scatter", "pad_draws"]
+            .iter()
+            .map(|name| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&layout),
+                    module: &shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+            .collect();
+        // SAFETY: the HAL objects are borrowed from this device and stay alive through submission.
+        let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+        let metal = hal_device.metal_rust_facade_device();
+        let lengths = [256_usize, 80, 20, 96, 64, 80, 16, 44, 4];
+        let buffers: Vec<_> = lengths
+            .iter()
+            .map(|&n| {
+                let b = metal.new_buffer(n, ResourceOptions::SHARED).unwrap();
+                b.write(0, &vec![0; n]).unwrap();
+                b
+            })
+            .collect();
+        for (offset, value) in [
+            (0, 1_u32),
+            (4, 1),
+            (8, 1),
+            (12, 3),
+            (20, 2),
+            (48, 1),
+            (52, 1),
+            (56, 1),
+        ] {
+            buffers[0].write(offset, &value.to_ne_bytes()).unwrap();
+        }
+        buffers[2].write(16, &4_u32.to_ne_bytes()).unwrap();
+        buffers[3].write(16 + 16, &4_u32.to_ne_bytes()).unwrap();
+        buffers[3].write(16 + 20, &1_u32.to_ne_bytes()).unwrap();
+        buffers[3]
+            .write(16 + 24, &0x8000_0000_u32.to_ne_bytes())
+            .unwrap();
+        buffers[5].write(0, &[0xff; 80]).unwrap();
+        let residency = metal
+            .new_residency_set(&ResidencySetDescriptor::new().unwrap())
+            .unwrap();
+        for b in &buffers {
+            residency
+                .add_allocations(&[ResidencyAllocation::Buffer(b)])
+                .unwrap();
+        }
+        let mut stages = Vec::new();
+        for pipeline in &pipelines {
+            // SAFETY: this pipeline is owned by the same live device and used with its compatible bindings.
+            let hal = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+            let native = unsafe { hal_device.metal_rust_compute_pipeline(&hal) };
+            let slots: Vec<_> = (0..9)
+                .map(|i| hal.interop_buffer_slot(0, i).unwrap())
+                .collect();
+            let (size_slot, sizes) = hal.interop_buffer_sizes().unwrap();
+            let size_bytes: Vec<u8> = sizes
+                .iter()
+                .flat_map(|&(_, binding, _)| (lengths[binding as usize] as u32).to_ne_bytes())
+                .collect();
+            let size_buffer = metal
+                .new_buffer(size_bytes.len(), ResourceOptions::SHARED)
+                .unwrap();
+            size_buffer.write(0, &size_bytes).unwrap();
+            residency
+                .add_allocations(&[ResidencyAllocation::Buffer(&size_buffer)])
+                .unwrap();
+            let mut table_desc = ArgumentTableDescriptor::new();
+            table_desc
+                .set_max_buffer_bind_count((size_slot + 1) as usize)
+                .unwrap();
+            let table = metal.new_mtl4_argument_table(&table_desc).unwrap();
+            for (i, buffer) in buffers.iter().enumerate() {
+                table.set_buffer(buffer, 0, slots[i] as usize).unwrap();
+            }
+            table
+                .set_buffer(&size_buffer, 0, size_slot as usize)
+                .unwrap();
+            stages.push((
+                native,
+                table,
+                size_buffer,
+                hal.interop_workgroup_size(),
+                hal.interop_threadgroup_memory_sizes().to_vec(),
+            ));
+        }
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("terrain indirect draw target"),
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        // SAFETY: the wgpu texture remains alive until the submitted work completes.
+        let target_native = metal_rust::Texture::from_ffi_texture(
+            unsafe { retain_wgpu_metal_texture(&target) }.unwrap(),
+        );
+        let indices = metal.new_buffer(12, ResourceOptions::SHARED).unwrap();
+        let index_bytes: Vec<u8> = [0_u16, 1, 2, 2, 1, 3]
+            .into_iter()
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        indices.write(0, &index_bytes).unwrap();
+        let pixels = metal
+            .new_buffer(16 * 16 * 4, ResourceOptions::SHARED)
+            .unwrap();
+        residency
+            .add_allocations(&[
+                ResidencyAllocation::Texture(&target_native),
+                ResidencyAllocation::Buffer(&indices),
+                ResidencyAllocation::Buffer(&pixels),
+            ])
+            .unwrap();
+        let compiler = metal
+            .new_mtl4_compiler(&CompilerDescriptor::new().unwrap())
+            .unwrap();
+        let lib_desc = LibraryDescriptor::new().unwrap();
+        lib_desc.set_source("#include <metal_stdlib>\nusing namespace metal;\nconstant float2 p[] = {float2(-1,-1),float2(1,-1),float2(-1,1),float2(1,1)};\nvertex float4 vs(uint i [[vertex_id]]) {return float4(p[i-4],0,1);}\nfragment float4 fs(){return float4(0,1,0,1);}").unwrap();
+        let library = compiler.new_library(&lib_desc).unwrap();
+        let vertex = LibraryFunctionDescriptor::new().unwrap();
+        vertex.set_library(Some(&library)).unwrap();
+        vertex.set_name("vs").unwrap();
+        let fragment = LibraryFunctionDescriptor::new().unwrap();
+        fragment.set_library(Some(&library)).unwrap();
+        fragment.set_name("fs").unwrap();
+        let render_desc = RenderPipelineDescriptor::new().unwrap();
+        render_desc
+            .set_vertex_function_descriptor(Some(&vertex.as_function_descriptor()))
+            .unwrap();
+        render_desc
+            .set_fragment_function_descriptor(Some(&fragment.as_function_descriptor()))
+            .unwrap();
+        render_desc
+            .color_attachments()
+            .unwrap()
+            .unwrap()
+            .attachment(0)
+            .unwrap()
+            .unwrap()
+            .set_pixel_format(PixelFormat::RGBA8_UNORM)
+            .unwrap();
+        let render_pipeline = compiler
+            .new_render_pipeline(
+                RenderPipelineBuildDescriptor::Render(&render_desc),
+                None,
+                None,
+            )
+            .unwrap();
+        let render_pass = RenderPassDescriptor::new().unwrap();
+        render_pass
+            .set_color_attachment(
+                0,
+                &target_native,
+                metal_rust::metal::ClearColor::new(0.0, 0.0, 0.0, 1.0),
+            )
+            .unwrap();
+        residency.commit().unwrap();
+        let queue = metal.new_mtl4_command_queue().unwrap();
+        queue.add_residency_set(&residency).unwrap();
+        for visible in [true, false] {
+            buffers[0]
+                .write(20, &(if visible { 2_u32 } else { 0 }).to_ne_bytes())
+                .unwrap();
+            buffers[4].write(0, &[0; 64]).unwrap();
+            buffers[7].write(0, &[0; 44]).unwrap();
+            buffers[5].write(0, &[0xff; 80]).unwrap();
+            let allocator = metal.new_mtl4_command_allocator().unwrap();
+            let fence = metal.new_fence().unwrap();
+            let mut command = metal
+                .new_mtl4_command_buffer()
+                .unwrap()
+                .begin(&allocator, None)
+                .unwrap();
+            for (index, (pipeline, table, _sizes, workgroup, memory)) in stages.iter().enumerate() {
+                let compute = command.compute_encoder().unwrap();
+                if index != 0 {
+                    compute
+                        .wait_for_fence(&fence, Stages::StageDispatch)
+                        .unwrap();
+                }
+                compute.set_compute_pipeline_state(pipeline).unwrap();
+                for (i, &n) in memory.iter().enumerate() {
+                    compute
+                        .set_threadgroup_memory_length(n.next_multiple_of(16) as usize, i)
+                        .unwrap();
+                }
+                compute.set_argument_table(Some(table)).unwrap();
+                compute
+                    .dispatch_threads(
+                        Size::new(workgroup[0], 1, 1),
+                        Size::new(workgroup[0], workgroup[1], workgroup[2]),
+                    )
+                    .unwrap();
+                compute.update_fence(&fence, Stages::StageDispatch).unwrap();
+                compute.end().unwrap();
+            }
+            let render = command.render_encoder(&render_pass, None).unwrap();
+            render.wait_for_fence(&fence, Stages::StageVertex).unwrap();
+            render.set_render_pipeline_state(&render_pipeline).unwrap();
+            render
+                .draw_indexed_primitives_indirect(
+                    metal_rust::PrimitiveType::Triangle,
+                    IndexType::IndexTypeUInt16,
+                    &indices,
+                    0..12,
+                    &buffers[5],
+                    0,
+                )
+                .unwrap();
+            render.update_fence(&fence, Stages::StageFragment).unwrap();
+            render.end().unwrap();
+            let copy = command.compute_encoder().unwrap();
+            copy.wait_for_fence(&fence, Stages::StageBlit).unwrap();
+            copy.copy_texture_to_buffer(
+                &target_native,
+                TextureRegionSelection {
+                    slice: 0,
+                    level: 0,
+                    region: Region::new_2d(0, 0, 16, 16),
+                },
+                &pixels,
+                BufferImageLayout {
+                    offset: 0,
+                    bytes_per_row: 64,
+                    bytes_per_image: 1024,
+                },
+                None,
+            )
+            .unwrap();
+            copy.end().unwrap();
+            queue
+                .submit(vec![command.end().unwrap()], None)
+                .unwrap()
+                .wait()
+                .unwrap();
+            let expected_pixel = if visible {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+            assert_eq!(
+                &pixels.read(0, 1024).unwrap()[(8 * 16 + 8) * 4..][..4],
+                &expected_pixel
+            );
+            let words = if visible { [6_u32, 1, 0, 4, 0] } else { [0; 5] };
+            let expected: Vec<u8> = words.into_iter().flat_map(u32::to_ne_bytes).collect();
+            assert_eq!(buffers[5].read(0, 20).unwrap(), expected);
+            assert_eq!(buffers[5].read(20, 60).unwrap(), [0; 60]);
+        }
+        eprintln!(
+            "HARDWARE_PASS: visible and rejected sections produced correct indirect draws and pixels"
         );
     }
 

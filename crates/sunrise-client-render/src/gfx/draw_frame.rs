@@ -28,6 +28,9 @@ impl Renderer {
         output: output::EffectiveOutput,
         mut hooks: Option<&mut dyn world_primitives::FrameHooks>,
     ) -> Result<bool> {
+        self.metal4_culling_frame = false;
+        self.metal4_terrain_frame = false;
+        self.metal4_icb_frame = false;
         debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
         // Its steps as spans (SUNRISE_SPIKES): each lap names the step that just ended.
         let mut laps = crate::spans::laps();
@@ -2220,7 +2223,36 @@ impl Renderer {
         // those whose solid quads the pass drew (it counts them), its draws and every call.
         let cpu = [listed - gpu_solid, section_draws, section_draw_calls];
         if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
-            gpu.dispatch(&mut encoder, self.own_timing.as_mut());
+            #[cfg(target_os = "macos")]
+            let metal4 =
+                self.metal4_culling_available && !gpu.occluding() && gpu.metal4_inputs().is_some();
+            #[cfg(not(target_os = "macos"))]
+            let metal4 = false;
+            if metal4 {
+                #[cfg(target_os = "macos")]
+                {
+                    gpu.initialize_metal4_outputs(&mut encoder);
+                    self.uploads.finish(&encoder);
+                    if has_section_copies {
+                        self.section_uploads.finish(&encoder);
+                    }
+                    super::metal4_culling_handoff::execute(
+                        &self.device,
+                        &self.queue,
+                        encoder.finish(),
+                        gpu,
+                    )
+                    .map_err(|error| format!("Metal 4 GPU culling failed: {error}"))?;
+                    self.metal4_culling_frame = true;
+                    encoder = self
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Sunrise frame after Metal 4 culling"),
+                        });
+                }
+            } else {
+                gpu.dispatch(&mut encoder, self.own_timing.as_mut());
+            }
         } else {
             self.show_stats(serial, cpu);
         }
@@ -2403,6 +2435,23 @@ impl Renderer {
             let depth = world_depth.texture();
             vis.fit(&self.device, [depth.width(), depth.height()], flat);
         }
+        #[cfg(target_os = "macos")]
+        let metal4_terrain = self.metal4_culling_available
+            && gpu_frame
+            && !gpu_occluding
+            && cull.is_none()
+            && !pack_draws_terrain
+            && self
+                .gpu_culling
+                .as_ref()
+                .is_some_and(|gpu| gpu.metal4_inputs().is_some() && gpu.metal4_has_draws())
+            && !(flat_frame && self.flat.is_some())
+            && !vis_frame
+            && world_view.texture().sample_count() == 1
+            && world_depth.texture().sample_count() == 1
+            && world_depth.texture().format() == wgpu::TextureFormat::Depth32Float;
+        #[cfg(not(target_os = "macos"))]
+        let metal4_terrain = false;
         {
             let attachments = [Some(wgpu::RenderPassColorAttachment {
                 view: world_view,
@@ -2428,7 +2477,12 @@ impl Renderer {
                         load: wgpu::LoadOp::Clear(0.0),
                         // The visibility buffer's passes, and those after an occlusion test,
                         // draw on after it.
-                        store: if cull.is_some() || gpu_occluding || keep_depth || vis_frame {
+                        store: if cull.is_some()
+                            || gpu_occluding
+                            || keep_depth
+                            || vis_frame
+                            || metal4_terrain
+                        {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -2706,13 +2760,126 @@ impl Renderer {
                                     .then(|| self.flat.as_ref()?.page_group(page))
                                     .flatten()
                             };
+                            #[cfg(target_os = "macos")]
+                            if metal4_terrain {
+                                static DESCRIBE: std::sync::Once = std::sync::Once::new();
+                                DESCRIBE.call_once(|| log::info!(
+                                    "Sunrise renderer: Metal 4 terrain uses {} pipelines, CPU solid ranges {:?}, GPU pages {}, pulled vertices {}",
+                                    passes.len(), passes.iter().map(|(_, draws, _)| draws.len()).collect::<Vec<_>>(),
+                                    gpu.map_or(0, |gpu| gpu.draw_calls()),
+                                    pulled,
+                                ));
+                            }
+                            let metal4_batched = metal4_terrain
+                                && gpu.is_some()
+                                && passes.iter().all(|(_, draws, _)| draws.is_empty());
+                            #[cfg(target_os = "macos")]
+                            if metal4_batched {
+                                let gpu = gpu.expect("batch requires GPU culling");
+                                let icb_pipelines =
+                                    self.metal4_icb_solid.as_ref().filter(|_| split_solid);
+                                let pipelines: Vec<_> =
+                                    if let Some((opaque, cutout)) = icb_pipelines {
+                                        vec![opaque.get(hdr), cutout.get(hdr)]
+                                    } else {
+                                        passes.iter().map(|(pipeline, _, _)| *pipeline).collect()
+                                    };
+                                drop(pass);
+                                super::metal4_culling_handoff::draw(
+                                    &self.device,
+                                    &self.queue,
+                                    encoder.finish(),
+                                    world_view,
+                                    world_depth,
+                                    &pipelines,
+                                    &self.group,
+                                    &self.indices,
+                                    gpu,
+                                    &self.arena,
+                                    page_group,
+                                    icb_pipelines.is_some(),
+                                )
+                                .map_err(|error| format!("Metal 4 terrain draw failed: {error}"))?;
+                                self.metal4_terrain_frame = true;
+                                self.metal4_icb_frame = icb_pipelines.is_some();
+                                encoder = self.device.create_command_encoder(
+                                    &wgpu::CommandEncoderDescriptor {
+                                        label: Some("Sunrise frame after batched Metal 4 terrain"),
+                                    },
+                                );
+                                pass = world_pass_after_culling(
+                                    &mut encoder,
+                                    world_view,
+                                    world_depth,
+                                    true,
+                                    self.own_timing.as_mut(),
+                                    "World after Metal 4 terrain",
+                                    world_pixels,
+                                );
+                                pass.set_bind_group(0, &self.group, &[]);
+                                pass.set_index_buffer(
+                                    self.indices.slice(..),
+                                    wgpu::IndexFormat::Uint32,
+                                );
+                            }
                             for (pipeline, draws, _) in passes {
-                                pass.set_pipeline(pipeline);
                                 // GPU culling's draws first, all within the render distance.
                                 if let Some(gpu) = gpu {
-                                    gpu.draw(&mut pass, &self.arena, page_group, 0);
+                                    if metal4_batched {
+                                        // Already drawn together, in pipeline order.
+                                    } else if metal4_terrain {
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            drop(pass);
+                                            super::metal4_culling_handoff::draw(
+                                                &self.device,
+                                                &self.queue,
+                                                encoder.finish(),
+                                                world_view,
+                                                world_depth,
+                                                &[*pipeline],
+                                                &self.group,
+                                                &self.indices,
+                                                gpu,
+                                                &self.arena,
+                                                page_group,
+                                                false,
+                                            )
+                                            .map_err(
+                                                |error| {
+                                                    format!("Metal 4 terrain draw failed: {error}")
+                                                },
+                                            )?;
+                                            self.metal4_terrain_frame = true;
+                                            encoder = self.device.create_command_encoder(
+                                                &wgpu::CommandEncoderDescriptor {
+                                                    label: Some(
+                                                        "Sunrise frame after Metal 4 terrain draw",
+                                                    ),
+                                                },
+                                            );
+                                            pass = world_pass_after_culling(
+                                                &mut encoder,
+                                                world_view,
+                                                world_depth,
+                                                true,
+                                                self.own_timing.as_mut(),
+                                                "World after Metal 4 terrain",
+                                                world_pixels,
+                                            );
+                                            pass.set_bind_group(0, &self.group, &[]);
+                                            pass.set_index_buffer(
+                                                self.indices.slice(..),
+                                                wgpu::IndexFormat::Uint32,
+                                            );
+                                        }
+                                    } else {
+                                        pass.set_pipeline(pipeline);
+                                        gpu.draw(&mut pass, &self.arena, page_group, 0);
+                                    }
                                     pass.set_vertex_buffer(1, self.instances.slice(..));
                                 }
+                                pass.set_pipeline(pipeline);
                                 if !occluding {
                                     self.draw_sections_from(
                                         &mut pass,

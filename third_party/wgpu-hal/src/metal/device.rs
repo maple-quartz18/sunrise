@@ -16,7 +16,7 @@ use objc2_metal::{
     MTLIndirectAccelerationStructureInstanceDescriptor, MTLLanguageVersion, MTLLibrary,
     MTLMeshRenderPipelineDescriptor, MTLMutability, MTLPackedFloat3, MTLPackedFloat4x3,
     MTLPipelineBufferDescriptorArray, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveTopologyClass,
-    MTLRenderPipelineColorAttachmentDescriptorArray, MTLRenderPipelineDescriptor, MTLResource,
+    MTLRenderPipelineColorAttachmentDescriptorArray, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource,
     MTLResourceID, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
     MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStencilDescriptor, MTLStorageMode,
     MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTriangleFillMode, MTLVertexDescriptor,
@@ -28,6 +28,29 @@ use super::{adapter::MAX_BUFFERS, conv, PassthroughShader, ShaderModuleSource};
 use crate::{auxil::map_naga_stage, DropCallback, DropGuard, TlasInstance};
 
 type DeviceResult<T> = Result<T, crate::DeviceError>;
+
+fn experimental_resource_slot(
+    layout: &super::PipelineLayout,
+    stage: naga::ShaderStage,
+    vertices: &[naga::back::msl::VertexBufferMapping],
+    enabled: bool,
+) -> Option<u32> {
+    if !enabled {
+        return None;
+    }
+    let resources = &layout.per_stage_map[stage];
+    if !resources.resources.values().any(|target| target.texture.is_some() || target.sampler.is_some()) {
+        return None;
+    }
+    (0..MAX_BUFFERS).rev().find(|slot| {
+        let slot = *slot as u8;
+        resources.sizes_buffer != Some(slot)
+            && resources.immediates_buffer != Some(slot)
+            && !vertices.iter().any(|vertex| vertex.id == u32::from(slot))
+            && !resources.resources.values().any(|target| target.buffer == Some(slot)
+                || target.external_texture.as_ref().is_some_and(|external| external.params == slot))
+    })
+}
 
 /// True on arm64_32 (watchOS ILP32) targets.
 ///
@@ -55,6 +78,17 @@ struct CompiledShader {
     sized_bindings: Vec<(naga::ResourceBinding, u32)>,
 
     immutable_buffer_mask: usize,
+    used_bindings: Option<Vec<naga::ResourceBinding>>,
+}
+
+// Argument-buffer layout must contain exactly the texture and sampler members
+// emitted for this entry point, not every binding in the pipeline layout.
+fn retain_used_interop_resources(bindings: &mut naga::back::msl::BindingMap, shader: &CompiledShader, packed: bool) {
+    if packed {
+        if let Some(used) = &shader.used_bindings {
+            bindings.retain(|binding, target| target.buffer.is_some() || used.contains(binding));
+        }
+    }
 }
 
 fn create_stencil_desc(
@@ -229,6 +263,7 @@ impl super::Device {
         layout: &super::PipelineLayout,
         primitive_class: MTLPrimitiveTopologyClass,
         naga_stage: naga::ShaderStage,
+        pack_render_resources: bool,
     ) -> Result<CompiledShader, crate::PipelineError> {
         match stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
@@ -307,6 +342,9 @@ impl super::Device {
                 };
 
                 let pipeline_options = naga::back::msl::PipelineOptions {
+                    resource_buffer_slot: if matches!(naga_stage, naga::ShaderStage::Vertex | naga::ShaderStage::Fragment) {
+                        experimental_resource_slot(layout, naga_stage, vertex_buffer_mappings, pack_render_resources)
+                    } else { None },
                     entry_point: Some((naga_stage, stage.entry_point.to_owned())),
                     allow_and_force_point_size: match primitive_class {
                         MTLPrimitiveTopologyClass::Point => true,
@@ -386,6 +424,9 @@ impl super::Device {
 
                 // collect sizes indices, immutable buffers, and work group memory sizes
                 let ep_info = &module_info.get_entry_point(ep_index);
+                let used_bindings = module.global_variables.iter().filter_map(|(handle, global)| {
+                    (!ep_info[handle].is_empty()).then_some(global.binding).flatten()
+                }).collect();
                 let mut wg_memory_sizes = Vec::new();
                 let mut sized_bindings = Vec::new();
                 let mut immutable_buffer_mask = 0;
@@ -449,6 +490,7 @@ impl super::Device {
                     wg_memory_sizes,
                     sized_bindings,
                     immutable_buffer_mask,
+                    used_bindings: Some(used_bindings),
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
@@ -467,6 +509,7 @@ impl super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    used_bindings: None,
                 })
             }
         }
@@ -546,6 +589,16 @@ impl super::Device {
         metal_rust::Device::from_ffi_device(self.metal_rust_device())
     }
 
+    /// Whether a HAL buffer belongs to this exact native Metal device.
+    pub fn interop_owns_buffer(&self, buffer: &super::Buffer) -> bool {
+        std::ptr::eq(&*buffer.raw.device(), &*self.shared.device)
+    }
+
+    /// Whether a HAL compute pipeline belongs to this exact native Metal device.
+    pub fn interop_owns_compute_pipeline(&self, pipeline: &super::ComputePipeline) -> bool {
+        std::ptr::eq(&*pipeline.raw.device(), &*self.shared.device)
+    }
+
     /// Wraps a resource from this HAL device for the audited Metal-Rust bridge.
     ///
     /// The returned wrapper retains the same native buffer. It does not add a
@@ -572,6 +625,44 @@ impl super::Device {
         Ok(metal_rust::Buffer::from_ffi_buffer(imported))
     }
 
+    /// Retains render bindings from this device for Metal-Rust argument tables.
+    /// Returns `None` for an unsupported group or an object from a different device.
+    ///
+    /// # Safety
+    /// Keep the owning wgpu group and its resources alive through GPU completion;
+    /// initialize and synchronize every resource around external Metal 4 work.
+    /// The caller must apply dynamic offsets and bind the matching pipeline slots.
+    pub unsafe fn metal_rust_render_bindings(
+        &self,
+        group: &super::BindGroup,
+        stage: naga::ShaderStage,
+    ) -> Option<Vec<super::MetalRustBindGroupResource>> {
+        use super::{InteropBindGroupResource as Input, MetalRustBindGroupResource as Output};
+        let bindings = unsafe { group.interop_render_resources(stage) }?;
+        let mut result = Vec::with_capacity(bindings.len());
+        for binding in bindings {
+            let imported = match binding {
+                Input::Buffer { binding, buffer, offset, dynamic_index, size } => {
+                    if !std::ptr::eq(&*buffer.device(), &*self.shared.device) { return None; }
+                    let buffer = unsafe { metal_rust_ffi::Buffer::from_mtl_buffer(buffer) }.ok()?;
+                    Output::Buffer { binding, buffer: metal_rust::Buffer::from_ffi_buffer(buffer), offset, dynamic_index, size }
+                }
+                Input::Texture { binding, texture } => {
+                    if !std::ptr::eq(&*texture.device(), &*self.shared.device) { return None; }
+                    let texture = unsafe { metal_rust_ffi::Texture::from_mtl_texture(texture) };
+                    Output::Texture { binding, texture: metal_rust::Texture::from_ffi_texture(texture) }
+                }
+                Input::Sampler { binding, sampler } => {
+                    if !std::ptr::eq(&*sampler.device(), &*self.shared.device) { return None; }
+                    let sampler = unsafe { metal_rust_ffi::__private::objects::metal::SamplerState::from_mtl_sampler_state(sampler) };
+                    Output::Sampler { binding, sampler: metal_rust::metal::SamplerState::from_ffi_sampler_state(sampler) }
+                }
+            };
+            result.push(imported);
+        }
+        Some(result)
+    }
+
     /// Wraps a pipeline from this HAL device for Metal 4 render encoding.
     ///
     /// # Safety
@@ -591,6 +682,63 @@ impl super::Device {
             metal_rust_ffi::RenderPipelineState::from_mtl_render_pipeline_state(&pipeline.raw)
         };
         metal_rust::RenderPipelineState::from_ffi_render_pipeline_state(imported)
+    }
+
+    /// Retains the dynamic raster and depth state associated with a wgpu render pipeline.
+    ///
+    /// # Safety
+    /// The pipeline must belong to this device; its native state and attachment formats must
+    /// be used only with compatible rendering commands on the same native device.
+    pub unsafe fn metal_rust_render_state(
+        &self,
+        pipeline: &super::RenderPipeline,
+    ) -> Option<super::MetalRustRenderState> {
+        if !std::ptr::eq(&*pipeline.raw.device(), &*self.shared.device) { return None; }
+        let (depth_stencil, depth_bias) = if let Some((state, bias)) = &pipeline.depth_stencil {
+            let imported = unsafe { metal_rust_ffi::__private::objects::metal::DepthStencilState::from_mtl_depth_stencil_state(state) };
+            (Some(metal_rust::metal::DepthStencilState::from_ffi_depth_stencil_state(imported)),
+                Some((bias.constant as f32, bias.slope_scale, bias.clamp)))
+        } else { (None, None) };
+        Some(super::MetalRustRenderState {
+            cull_mode: pipeline.raw_cull_mode.0.try_into().ok()?,
+            front_winding: pipeline.raw_front_winding.0.try_into().ok()?,
+            fill_mode: pipeline.raw_triangle_fill_mode.0.try_into().ok()?,
+            depth_clip: pipeline.raw_depth_clip_mode.map(|value| value.0.try_into()).transpose().ok()?,
+            depth_stencil,
+            depth_bias,
+        })
+    }
+
+    /// Retains the exact native texture view used by wgpu as a Metal-Rust texture.
+    ///
+    /// # Safety
+    /// Keep the wgpu view and backing texture alive through GPU completion. The caller must
+    /// synchronize accesses and preserve view format, subresource and attachment semantics.
+    pub unsafe fn metal_rust_texture_view(
+        &self,
+        view: &super::TextureView,
+    ) -> Option<metal_rust::Texture> {
+        if !std::ptr::eq(&*view.raw.device(), &*self.shared.device) { return None; }
+        let texture = unsafe { metal_rust_ffi::Texture::from_mtl_texture(&view.raw) };
+        Some(metal_rust::Texture::from_ffi_texture(texture))
+    }
+
+    /// Retains a wgpu compute pipeline for Metal-Rust command encoding.
+    ///
+    /// # Safety
+    ///
+    /// The pipeline must belong to this device. The caller must provide bindings
+    /// compatible with its shader and synchronize all GPU resource accesses.
+    pub unsafe fn metal_rust_compute_pipeline(
+        &self,
+        pipeline: &super::ComputePipeline,
+    ) -> metal_rust::ComputePipelineState {
+        // SAFETY: the caller guarantees the pipeline belongs to this device;
+        // the FFI wrapper retains the live pipeline without changing identity.
+        let imported = unsafe {
+            metal_rust_ffi::ComputePipelineState::from_mtl_compute_pipeline_state(&pipeline.raw)
+        };
+        metal_rust::ComputePipelineState::from_ffi_compute_pipeline_state(imported)
     }
 }
 
@@ -881,7 +1029,13 @@ impl crate::Device for super::Device {
             if let Some(label) = desc.label {
                 descriptor.setLabel(Some(&NSString::from_str(label)));
             }
-            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY) {
+            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY)
+                || std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").is_some_and(|v| v == "1")
+                || (cfg!(target_os = "macos")
+                    && available!(macos = 26.0, ios = 26.0, tvos = 26.0, visionos = 26.0)
+                    && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB").is_none_or(|v| v == "1")
+                    && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_CULLING").is_none_or(|v| v == "1"))
+            {
                 descriptor.setSupportArgumentBuffers(true);
             }
             let raw = self
@@ -1128,6 +1282,9 @@ impl crate::Device for super::Device {
     ) -> DeviceResult<super::BindGroup> {
         autoreleasepool(|_| {
             let mut bg = super::BindGroup::default();
+            bg.interop_unsupported = desc.layout.entries.iter().any(|entry| {
+                entry.count.is_some() || matches!(entry.ty, wgt::BindingType::ExternalTexture)
+            });
             for (&stage, counter) in super::NAGA_STAGES.iter().zip(bg.counters.iter_mut()) {
                 let stage_bit = map_naga_stage(stage);
                 let mut dynamic_offsets_count = 0u32;
@@ -1336,6 +1493,7 @@ impl crate::Device for super::Device {
                                 bg.samplers.extend(
                                     desc.samplers[start..end].iter().map(|samp| samp.as_raw()),
                                 );
+                                bg.interop_sampler_bindings.push(layout.binding);
                                 counter.samplers += 1;
                             }
                             wgt::BindingType::Texture { .. }
@@ -1347,6 +1505,7 @@ impl crate::Device for super::Device {
                                         .iter()
                                         .map(|tex| tex.view.as_raw()),
                                 );
+                                bg.interop_texture_bindings.push(layout.binding);
                                 counter.textures += 1;
                             }
                             wgt::BindingType::AccelerationStructure { .. } => {
@@ -1375,6 +1534,7 @@ impl crate::Device for super::Device {
                                         .iter()
                                         .map(|plane| plane.view.as_raw()),
                                 );
+                                bg.interop_texture_bindings.extend([layout.binding; 3]);
                                 bg.buffers.push(super::BufferLikeResource::Buffer {
                                     ptr: external_texture.params.buffer.as_raw(),
                                     offset: external_texture.params.offset,
@@ -1470,6 +1630,10 @@ impl crate::Device for super::Device {
         >,
     ) -> Result<super::RenderPipeline, crate::PipelineError> {
         autoreleasepool(|_| {
+            let test_pipeline = desc.label == Some("wgpu render pipeline for Metal 4 interop");
+            let icb_terrain_pipeline = desc.label.is_some_and(|label| label.starts_with("Sunrise Metal4 ICB terrain "));
+            let pack_render_resources = icb_terrain_pipeline || (test_pipeline
+                && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ARGUMENT_BUFFER_TEST").is_some_and(|v| v == "1"));
             enum MetalGenericRenderPipelineDescriptor {
                 Standard(Retained<MTLRenderPipelineDescriptor>),
                 Mesh(Retained<MTLMeshRenderPipelineDescriptor>),
@@ -1528,6 +1692,8 @@ impl crate::Device for super::Device {
             let vs_info;
             let ts_info;
             let ms_info;
+            let mut interop_vertex_bindings = desc.layout.per_stage_map.vs.resources.clone();
+            let mut interop_fragment_bindings = desc.layout.per_stage_map.fs.resources.clone();
 
             // Create the pipeline descriptor and do vertex/mesh pipeline specific setup
             let descriptor = match desc.vertex_processor {
@@ -1538,6 +1704,14 @@ impl crate::Device for super::Device {
                     // Vertex pipeline specific setup
 
                     let descriptor = MTLRenderPipelineDescriptor::new();
+                    // Opt in explicitly while validating GPU-generated ICBs. Metal requires
+                    // this pipeline property before an ICB may use the state.
+                    if (icb_terrain_pipeline || (test_pipeline
+                        && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").is_some_and(|v| v == "1")))
+                        && available!(macos = 10.14, ios = 12.0, tvos = 12.0, visionos = 1.0)
+                    {
+                        descriptor.setSupportIndirectCommandBuffers(true);
+                    }
                     ts_info = None;
                     ms_info = None;
 
@@ -1592,7 +1766,9 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Vertex,
+                            pack_render_resources,
                         )?;
+                        retain_used_interop_resources(&mut interop_vertex_bindings, &vs, pack_render_resources);
 
                         descriptor.setVertexFunction(Some(&vs.function));
 
@@ -1689,6 +1865,7 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Task,
+                            false,
                         )?;
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
@@ -1718,6 +1895,7 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Mesh,
+                            false,
                         )?;
                         unsafe { descriptor.setMeshFunction(Some(&ms.function)) };
                         if supports_mutability {
@@ -1759,7 +1937,9 @@ impl crate::Device for super::Device {
                         desc.layout,
                         primitive_class,
                         naga::ShaderStage::Fragment,
+                        pack_render_resources,
                     )?;
+                    retain_used_interop_resources(&mut interop_fragment_bindings, &fs, pack_render_resources);
 
                     unsafe { descriptor.setFragmentFunction(Some(&fs.function)) };
                     if supports_mutability {
@@ -1904,6 +2084,11 @@ impl crate::Device for super::Device {
 
             Ok(super::RenderPipeline {
                 raw,
+                interop_vertex_bindings,
+                interop_fragment_bindings,
+                interop_vertex_resource_buffer_slot: vs_info.as_ref().and_then(|info|
+                    experimental_resource_slot(desc.layout, naga::ShaderStage::Vertex, &info.vertex_buffer_mappings, pack_render_resources)),
+                interop_fragment_resource_buffer_slot: experimental_resource_slot(desc.layout, naga::ShaderStage::Fragment, &[], pack_render_resources),
                 vs_info,
                 fs_info,
                 ts_info,
@@ -1958,6 +2143,7 @@ impl crate::Device for super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    used_bindings: None,
                 }
             } else {
                 self.load_shader(
@@ -1966,6 +2152,7 @@ impl crate::Device for super::Device {
                     desc.layout,
                     MTLPrimitiveTopologyClass::Unspecified,
                     naga::ShaderStage::Compute,
+                    false,
                 )?
             };
 
@@ -2009,7 +2196,11 @@ impl crate::Device for super::Device {
 
             self.counters.compute_pipelines.add(1);
 
-            Ok(super::ComputePipeline { raw, cs_info })
+            Ok(super::ComputePipeline {
+                raw,
+                cs_info,
+                interop_bindings: desc.layout.per_stage_map.cs.resources.clone(),
+            })
         })
     }
 

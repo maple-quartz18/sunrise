@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "metal-rust"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=78470112b7cf7b58fa3b13633a703dfe7cc0993e#78470112b7cf7b58fa3b13633a703dfe7cc0993e"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=5be752f7f80c4b39d7ebcb5a3741aceba6040c61#5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
 dependencies = [
  "metal-rust-ffi",
  "raw-window-handle",
@@ -2404,7 +2404,7 @@ dependencies = [
 [[package]]
 name = "metal-rust-ffi"
 version = "1.0.0"
-source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=78470112b7cf7b58fa3b13633a703dfe7cc0993e#78470112b7cf7b58fa3b13633a703dfe7cc0993e"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=5be752f7f80c4b39d7ebcb5a3741aceba6040c61#5be752f7f80c4b39d7ebcb5a3741aceba6040c61"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -5273,7 +5273,9 @@ dependencies = [
 name = "sunrise-metalfx"
 version = "0.1.0"
 dependencies = [
+ "metal-rust",
  "metal-rust-ffi",
+ "pollster",
  "wgpu",
 ]
 
@@ -5438,6 +5440,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "pollster",
  "sunrise-client-render",
+ "sunrise-metalfx",
  "sunrise-mod-api",
  "sunrise-mod-api-gen",
  "sunrise-mod-api-macros",
@@ -6796,8 +6799,6 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "527ccdf43dd5b2e8676eed9984ce00e2bbb0a1b85b70c1969dcb6cd2eb55ab9e"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -6826,8 +6827,6 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14"
 dependencies = [
  "arrayvec",
  "bit-set",

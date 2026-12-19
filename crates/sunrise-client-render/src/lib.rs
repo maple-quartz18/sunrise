@@ -1,6 +1,6 @@
 //! The client's world data, rendering and screens: chunks, meshing, light, streaming, the renderer,
 //! the HUD, menus and settings. Gameplay (sunrise-client) builds on it; nothing here reaches gameplay.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 pub mod assets;
 pub mod atlas_sources;
 pub mod audio;

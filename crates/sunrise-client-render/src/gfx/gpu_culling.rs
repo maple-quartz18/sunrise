@@ -1240,13 +1240,13 @@ impl GpuCulling {
                 device,
                 "GPU culling draws",
                 4096 * 20,
-                U::STORAGE | U::INDIRECT | TEST_READ,
+                U::STORAGE | U::INDIRECT | U::COPY_DST | TEST_READ,
             )?,
             origins: Grown::new(
                 device,
                 "GPU culling origins",
                 1024 * 16,
-                U::VERTEX | U::STORAGE | TEST_READ,
+                U::VERTEX | U::STORAGE | U::COPY_DST | TEST_READ,
             )?,
             // Kept when it grows (`reserve_keeping`): it holds the stamps.
             runs: Grown::new(
@@ -1513,29 +1513,115 @@ impl GpuCulling {
         })
     }
 
-    /// The pass, after `prepare`: the changed records into the table, then the
-    /// draws of the sections it keeps.
-    pub fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, timing: Option<&mut PassTiming>) {
-        let Some(group) = self.group.as_ref().filter(|_| self.ids > 0) else {
-            return;
-        };
-        let [apply, cull, scan, scatter, pad] = &self.pipelines;
+    /// Workgroup counts for the five terrain culling stages.
+    fn dispatch_groups(&self) -> [[u32; 3]; 5] {
         let blocks = self.ids.div_ceil(WORKGROUP);
-        let rows = [blocks.min(ROW), blocks.div_ceil(ROW)];
-        let updates = [self.n_updates.div_ceil(WORKGROUP), 1];
-        let (mut apply, mut cull) = (step(group, apply, updates), step(group, cull, rows));
-        let pages = [self.pass_pages, 1];
-        let max_page_draws = self
+        let rows = [blocks.min(ROW), blocks.div_ceil(ROW), 1];
+        let max_draws = self
             .pages
             .iter()
             .map(|page| page.2)
             .max()
             .unwrap_or(0)
             .max(1);
+        [
+            [self.n_updates.div_ceil(WORKGROUP), 1, 1],
+            rows,
+            [self.pass_pages, 1, 1],
+            rows,
+            [self.pass_pages, max_draws.div_ceil(256), 1],
+        ]
+    }
+
+    /// The same live resources and dispatch dimensions for the Metal 4 bridge.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_inputs(
+        &self,
+    ) -> Option<(
+        [&wgpu::Buffer; 9],
+        Vec<sunrise_metalfx::metal4_culling::Stage<'_>>,
+    )> {
+        use sunrise_metalfx::metal4_culling::Stage;
+        if self.group.is_none() || self.ids == 0 {
+            return None;
+        }
+        let buffers = [
+            &self.params,
+            &self.sections.buffer,
+            &self.tables.buffer,
+            &self.updates.buffer,
+            &self.counts.buffer,
+            &self.draws.buffer,
+            &self.origins.buffer,
+            &self.runs.buffer,
+            &self.reach.buffer,
+        ];
+        let groups = self.dispatch_groups();
+        let count = if self.count_draws { 4 } else { 5 };
+        let stages = self
+            .pipelines
+            .iter()
+            .zip(groups)
+            .take(count)
+            .map(|(pipeline, groups)| Stage { pipeline, groups })
+            .collect();
+        Some((buffers, stages))
+    }
+
+    /// Initialize GPU-written buffers in wgpu before handing them to Metal 4.
+    #[cfg(target_os = "macos")]
+    pub(super) fn initialize_metal4_outputs(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.draws.buffer, 0, None);
+        encoder.clear_buffer(&self.origins.buffer, 0, None);
+        // This experimental path is limited to non-occluding frames; no
+        // cross-frame visibility stamps need to survive this clear.
+        encoder.clear_buffer(&self.runs.buffer, 0, None);
+    }
+
+    /// The exact page ranges and buffers used by the regular indirect terrain draw.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_draw_inputs<'a>(
+        &'a self,
+        arena: &'a Arena,
+        group: impl Fn(u32) -> Option<&'a wgpu::BindGroup>,
+    ) -> (
+        &'a wgpu::Buffer,
+        &'a wgpu::Buffer,
+        Vec<sunrise_metalfx::metal4_terrain::Page<'a>>,
+    ) {
+        let pages = self
+            .pages
+            .iter()
+            .map(
+                |&(page, first, count)| sunrise_metalfx::metal4_terrain::Page {
+                    vertices: arena.buffer(page),
+                    group: group(page),
+                    first,
+                    count,
+                },
+            )
+            .collect();
+        (&self.draws.buffer, &self.origins.buffer, pages)
+    }
+
+    /// A native draw is reported only when at least one indirect slot is encoded.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_has_draws(&self) -> bool {
+        self.pages.iter().any(|&(_, _, count)| count != 0)
+    }
+
+    /// Dispatch the changed records and the draws of sections kept by culling.
+    pub fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, timing: Option<&mut PassTiming>) {
+        let Some(group) = self.group.as_ref().filter(|_| self.ids > 0) else {
+            return;
+        };
+        let [apply, cull, scan, scatter, pad] = &self.pipelines;
+        let [updates, rows, pages, _, pad_groups] = self.dispatch_groups().map(|g| [g[0], g[1]]);
+        let (mut apply, mut cull) = (step(group, apply, updates), step(group, cull, rows));
         let (mut scan, mut scatter, mut pad) = (
             step(group, scan, pages),
             step(group, scatter, rows),
-            step(group, pad, [self.pass_pages, max_page_draws.div_ceil(256)]),
+            step(group, pad, pad_groups),
         );
         if self.count_draws {
             compute_parts(
@@ -3050,10 +3136,110 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn the_gpu_draws_what_the_integer_test_keeps() {
         let _gpu = crate::gfx::test_gpu::lock();
-        on_each_device(draws_match);
+        on_each_device(|device, queue| draws_match(device, queue, false));
     }
 
-    fn draws_match(device: &wgpu::Device, queue: &Queue) {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS Metal 4 hardware"]
+    fn metal4_draws_what_the_integer_test_keeps() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Metal adapter");
+        let (device, queue) = device(&adapter, "Metal 4").expect("GPU culling device");
+        draws_match(&device, &Queue::new(queue, false), true);
+    }
+
+    /// Compile the actual Sunrise terrain entry points with packed texture arguments and ICB.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires Metal 4 and both experimental ICB test environment variables"]
+    fn metal4_icb_compiles_real_terrain_pipelines() {
+        assert_eq!(
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").as_deref(),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        assert_eq!(
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ARGUMENT_BUFFER_TEST").as_deref(),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        let _gpu = crate::gfx::test_gpu::lock();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Metal adapter");
+        let (device, _queue) = device(&adapter, "Metal 4 ICB terrain").expect("Metal device");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("real Sunrise terrain shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::gfx::terrain_shader().into()),
+        });
+        let origins = wgpu::vertex_attr_array![5 => Float32x4];
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::mesher::TerrainVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &crate::gfx::TERRAIN_ATTRIBUTES,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &origins,
+            }),
+        ];
+        for (vertex, fragment) in [
+            ("vs_terrain_opaque", "fs_opaque"),
+            ("vs_terrain_cutout", "fs_solid"),
+        ] {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wgpu render pipeline for Metal 4 interop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[
+                            ("SPRITE_ARRAYS", 3.0),
+                            ("SPRITE_SPLIT", 512.0),
+                            ("HDR_LIGHTING", 0.0),
+                        ],
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            assert!(
+                super::super::metal4_culling_handoff::has_packed_fragment_pipeline(&pipeline),
+                "{fragment}"
+            );
+            eprintln!("HARDWARE_PASS: real Sunrise terrain {vertex}/{fragment} compiled for ICB");
+        }
+    }
+
+    fn draws_match(device: &wgpu::Device, queue: &Queue, metal4: bool) {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         // The flags have their own sequence: the cases are otherwise as before.
         let mut flags = Rng(0x9E37_79B9_7F4A_7C15);
@@ -3077,7 +3263,11 @@ pub(super) mod tests {
         let (mut eyed, mut hidden, mut several) = (0, 0, 0);
         let (mut edge, mut edge_drawn) = (None, false);
         // Timed in detail as the renderer does: the commands, and so the draws, stay the same.
-        let mut timing = PassTiming::new(device, queue);
+        let mut timing = if metal4 {
+            None
+        } else {
+            PassTiming::new(device, queue)
+        };
         if let Some(t) = &mut timing {
             t.set_detail(true);
         }
@@ -3260,6 +3450,20 @@ pub(super) mod tests {
                 timing.as_mut(),
             );
             assert_eq!(prepared, Prepared::Gpu, "case {case}");
+            #[cfg(target_os = "macos")]
+            {
+                let (buffers, stages) = gpu.metal4_inputs().expect("prepared Metal 4 inputs");
+                assert!(std::ptr::eq(buffers[0], &gpu.params));
+                assert!(std::ptr::eq(buffers[1], &gpu.sections.buffer));
+                assert!(std::ptr::eq(buffers[5], &gpu.draws.buffer));
+                assert!(std::ptr::eq(buffers[8], &gpu.reach.buffer));
+                let expected = gpu.dispatch_groups();
+                assert_eq!(stages.len(), if gpu.count_draws { 4 } else { 5 });
+                for (index, stage) in stages.iter().enumerate() {
+                    assert!(std::ptr::eq(stage.pipeline, &gpu.pipelines[index]));
+                    assert_eq!(stage.groups, expected[index], "case {case}, stage {index}");
+                }
+            }
             match case {
                 4 => assert!(
                     whole && gpu.sections.bytes == room,
@@ -3308,6 +3512,22 @@ pub(super) mod tests {
                     culled += 1;
                 }
             }
+            #[cfg(target_os = "macos")]
+            if metal4 {
+                gpu.initialize_metal4_outputs(&mut encoder);
+                uploads.finish(&encoder);
+                super::super::metal4_culling_handoff::execute(
+                    device,
+                    queue,
+                    encoder.finish(),
+                    &gpu,
+                )
+                .expect("Metal 4 terrain culling");
+                encoder = device.create_command_encoder(&Default::default());
+            } else {
+                gpu.dispatch(&mut encoder, timing.as_mut());
+            }
+            #[cfg(not(target_os = "macos"))]
             gpu.dispatch(&mut encoder, timing.as_mut());
             // Its statistics come back with a CPU part of the case's own.
             let cpu = [case * 7, case * 3, case];

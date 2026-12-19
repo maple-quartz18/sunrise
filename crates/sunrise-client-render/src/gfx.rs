@@ -88,6 +88,9 @@ mod entity_draw;
 mod hdr_config;
 #[cfg(test)]
 mod inter_stage_tests;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod metal4_culling_handoff;
 mod renderer_construction;
 mod section_fade;
 mod section_upload;

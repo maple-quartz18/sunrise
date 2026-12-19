@@ -58,6 +58,9 @@ pub struct Renderer {
     /// `solid` split in two passes for the world pass (terrain.wgsl's `opaque_quad`).
     pub(crate) solid_opaque: SolidPipeline,
     pub(crate) solid_cutout: SolidPipeline,
+    /// ICB-compatible duplicates used only by the experimental Metal 4 path.
+    #[cfg(target_os = "macos")]
+    pub(crate) metal4_icb_solid: Option<(SolidPipeline, SolidPipeline)>,
     pub(crate) translucent: wgpu::RenderPipeline,
     pub(crate) translucent_mark: wgpu::RenderPipeline,
     /// Flat section draws (`flat`), where multi-draw is emulated.
@@ -87,6 +90,12 @@ pub struct Renderer {
     pub(crate) gpu_culling: Option<gpu_culling::GpuCulling>,
     pub(crate) gpu_culling_offer: crate::graphics::GpuCullingOffer,
     pub(crate) gpu_frame: bool,
+    /// The actual Metal device passed the native Metal 4 interop probe.
+    pub(crate) metal4_culling_available: bool,
+    /// Whether the most recently encoded frame completed each experimental Metal 4 handoff.
+    pub(crate) metal4_culling_frame: bool,
+    pub(crate) metal4_terrain_frame: bool,
+    pub(crate) metal4_icb_frame: bool,
     /// GPU frames since GPU culling was switched on: the first and every 64th after it
     /// check its records (`check_gpu_records`).
     #[cfg(debug_assertions)]

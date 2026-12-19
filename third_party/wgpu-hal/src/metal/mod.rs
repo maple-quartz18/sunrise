@@ -589,6 +589,18 @@ impl Queue {
         self.shared.pending_signals.lock().push((event, value));
     }
 
+    /// Stage a signal using a Metal-Rust shared event.
+    ///
+    /// # Safety
+    /// The event must belong to this queue's Metal device. The caller must
+    /// serialize event staging and submission on the queue.
+    pub unsafe fn add_signal_metal_rust_event(&self, event: &metal_rust::metal::SharedEvent, value: u64) {
+        let event = event.clone().into_ffi();
+        // SAFETY: the Metal-Rust wrapper retains a live MTLSharedEvent.
+        let raw = unsafe { event.as_mtl_shared_event() }.retain();
+        self.add_signal_event(raw, value);
+    }
+
     /// Remove `event` from the pending signal list if it is still present.
     /// Returns `true` if it was found and removed.
     pub fn remove_signal_event(&self, event: &ProtocolObject<dyn MTLSharedEvent>) -> bool {
@@ -1238,9 +1250,82 @@ pub struct BindGroup {
     buffers: Vec<BufferLikeResource>,
     samplers: Vec<NonNull<ProtocolObject<dyn MTLSamplerState>>>,
     textures: Vec<NonNull<ProtocolObject<dyn MTLTexture>>>,
+    interop_sampler_bindings: Vec<u32>,
+    interop_texture_bindings: Vec<u32>,
+    interop_unsupported: bool,
 
     argument_buffers: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     resources_to_use: HashMap<NonNull<ProtocolObject<dyn MTLResource>>, UseResourceInfo>,
+}
+
+/// A native binding borrowed from a live wgpu Metal bind group.
+#[derive(Debug)]
+pub enum InteropBindGroupResource<'a> {
+    Buffer { binding: u32, buffer: &'a ProtocolObject<dyn MTLBuffer>, offset: u64,
+        dynamic_index: Option<u32>, size: Option<u64> },
+    Texture { binding: u32, texture: &'a ProtocolObject<dyn MTLTexture> },
+    Sampler { binding: u32, sampler: &'a ProtocolObject<dyn MTLSamplerState> },
+}
+
+/// Retained Metal-Rust resources imported from a wgpu bind group.
+pub enum MetalRustBindGroupResource {
+    Buffer { binding: u32, buffer: metal_rust::Buffer, offset: u64,
+        dynamic_index: Option<u32>, size: Option<u64> },
+    Texture { binding: u32, texture: metal_rust::Texture },
+    Sampler { binding: u32, sampler: metal_rust::metal::SamplerState },
+}
+
+impl std::fmt::Debug for MetalRustBindGroupResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Buffer { binding, offset, dynamic_index, size, .. } => f.debug_struct("Buffer")
+                .field("binding", binding).field("offset", offset)
+                .field("dynamic_index", dynamic_index).field("size", size).finish_non_exhaustive(),
+            Self::Texture { binding, .. } => f.debug_struct("Texture").field("binding", binding).finish_non_exhaustive(),
+            Self::Sampler { binding, .. } => f.debug_struct("Sampler").field("binding", binding).finish_non_exhaustive(),
+        }
+    }
+}
+
+impl BindGroup {
+    /// Enumerates the bindings for a render stage, rejecting unsupported binding arrays.
+    ///
+    /// # Safety
+    /// The group and every referenced resource must remain alive and unmodified while using the
+    /// returned objects, including until any GPU work completes. The caller must synchronize
+    /// external GPU work with wgpu, honor dynamic offsets and initialize resources before use.
+    pub unsafe fn interop_render_resources(
+        &self,
+        stage: naga::ShaderStage,
+    ) -> Option<Vec<InteropBindGroupResource<'_>>> {
+        if self.interop_unsupported {
+            return None;
+        }
+        let (start, counts) = match stage {
+            naga::ShaderStage::Vertex => (ResourceData::default(), &self.counters.vs),
+            // create_bind_group stores stages in MultiStageData::iter order: vertex,
+            // fragment, compute, task, mesh. The fragment entries follow vertex.
+            naga::ShaderStage::Fragment => (self.counters.vs.clone(), &self.counters.fs),
+            _ => return None,
+        };
+        let mut result = Vec::new();
+        for resource in self.buffers.get(start.buffers as usize..(start.buffers + counts.buffers) as usize)? {
+            let BufferLikeResource::Buffer { ptr, offset, dynamic_index, binding_size, binding_location } = resource else { return None; };
+            // SAFETY: guaranteed by this method's caller and the borrowing guard.
+            let buffer = unsafe { ptr.as_ref() };
+            result.push(InteropBindGroupResource::Buffer { binding: *binding_location, buffer,
+                offset: *offset, dynamic_index: *dynamic_index, size: binding_size.map(|size| size.get()) });
+        }
+        for i in start.textures..start.textures + counts.textures {
+            let texture = unsafe { self.textures.get(i as usize)?.as_ref() };
+            result.push(InteropBindGroupResource::Texture { binding: *self.interop_texture_bindings.get(i as usize)?, texture });
+        }
+        for i in start.samplers..start.samplers + counts.samplers {
+            let sampler = unsafe { self.samplers.get(i as usize)?.as_ref() };
+            result.push(InteropBindGroupResource::Sampler { binding: *self.interop_sampler_bindings.get(i as usize)?, sampler });
+        }
+        Some(result)
+    }
 }
 
 impl crate::DynBindGroup for BindGroup {}
@@ -1351,6 +1436,10 @@ impl PipelineStageInfo {
 #[derive(Debug)]
 pub struct RenderPipeline {
     raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    interop_vertex_bindings: naga::back::msl::BindingMap,
+    interop_fragment_bindings: naga::back::msl::BindingMap,
+    interop_vertex_resource_buffer_slot: Option<u32>,
+    interop_fragment_resource_buffer_slot: Option<u32>,
     vs_info: Option<PipelineStageInfo>,
     fs_info: Option<PipelineStageInfo>,
     ts_info: Option<PipelineStageInfo>,
@@ -1366,15 +1455,120 @@ pub struct RenderPipeline {
     )>,
 }
 
+/// Dynamic Metal state paired with a wgpu render pipeline.
+pub struct MetalRustRenderState {
+    pub cull_mode: metal_rust::metal::CullMode,
+    pub front_winding: metal_rust::metal::Winding,
+    pub fill_mode: metal_rust::metal::TriangleFillMode,
+    pub depth_clip: Option<metal_rust::metal::DepthClipMode>,
+    pub depth_stencil: Option<metal_rust::metal::DepthStencilState>,
+    pub depth_bias: Option<(f32, f32, f32)>,
+}
+
+impl std::fmt::Debug for MetalRustRenderState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetalRustRenderState").field("cull_mode", &self.cull_mode)
+            .field("front_winding", &self.front_winding).field("fill_mode", &self.fill_mode)
+            .field("depth_clip", &self.depth_clip).field("depth_bias", &self.depth_bias)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(send_sync)]
 static_assertions::assert_impl_all!(RenderPipeline: Send, Sync);
 
 impl crate::DynRenderPipeline for RenderPipeline {}
 
+impl RenderPipeline {
+    /// Metal buffer slot holding packed fragment textures and samplers, if enabled.
+    pub fn interop_fragment_resource_buffer_slot(&self) -> Option<u32> {
+        self.interop_fragment_resource_buffer_slot
+    }
+    /// Metal buffer slot holding packed texture and sampler resources for this stage.
+    pub fn interop_resource_buffer_slot(&self, stage: naga::ShaderStage) -> Option<u32> {
+        match stage {
+            naga::ShaderStage::Vertex => self.interop_vertex_resource_buffer_slot,
+            naga::ShaderStage::Fragment => self.interop_fragment_resource_buffer_slot,
+            _ => None,
+        }
+    }
+    /// Native shader binding assigned by the pipeline layout for a render stage.
+    pub fn interop_binding(
+        &self,
+        stage: naga::ShaderStage,
+        group: u32,
+        binding: u32,
+    ) -> Option<&naga::back::msl::BindTarget> {
+        let bindings = match stage {
+            naga::ShaderStage::Vertex => &self.interop_vertex_bindings,
+            naga::ShaderStage::Fragment => &self.interop_fragment_bindings,
+            _ => return None,
+        };
+        bindings.get(&naga::ResourceBinding { group, binding })
+    }
+
+    /// Metal vertex-buffer slot corresponding to a wgpu vertex-buffer slot.
+    pub fn interop_vertex_buffer_slot(&self, slot: u32) -> Option<u32> {
+        let metal_slot = adapter::MAX_BUFFERS.checked_sub(1)?.checked_sub(slot)?;
+        self.vs_info.as_ref()?.vertex_buffer_mappings.iter()
+            .any(|mapping| mapping.id == metal_slot)
+            .then_some(metal_slot)
+    }
+
+    /// Size-table slot and entries in the exact order consumed by the compiled shader.
+    /// Storage bindings precede the Metal vertex-buffer slots.
+    pub fn interop_sizes(
+        &self,
+        stage: naga::ShaderStage,
+    ) -> Option<(u32, Vec<(u32, u32, u32)>, Vec<u32>)> {
+        let info = match stage {
+            naga::ShaderStage::Vertex => self.vs_info.as_ref()?,
+            naga::ShaderStage::Fragment => self.fs_info.as_ref()?,
+            _ => return None,
+        };
+        Some((
+            u32::from(info.sizes_slot?),
+            info.sized_bindings.iter().map(|(b, i)| (b.group, b.binding, *i)).collect(),
+            info.vertex_buffer_mappings.iter().map(|mapping| mapping.id).collect(),
+        ))
+    }
+}
+
 #[derive(Debug)]
 pub struct ComputePipeline {
     raw: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     cs_info: PipelineStageInfo,
+    interop_bindings: naga::back::msl::BindingMap,
+}
+
+impl ComputePipeline {
+    /// Metal buffer slot assigned to a WGSL binding by this pipeline's layout.
+    pub fn interop_buffer_slot(&self, group: u32, binding: u32) -> Option<u32> {
+        self.interop_bindings
+            .get(&naga::ResourceBinding { group, binding })?
+            .buffer
+            .map(u32::from)
+    }
+
+    /// Metal slot and WGSL bindings whose buffer sizes the shader reads, in order.
+    pub fn interop_buffer_sizes(&self) -> Option<(u32, Vec<(u32, u32, u32)>)> {
+        let slot = u32::from(self.cs_info.sizes_slot?);
+        let bindings = self.cs_info.sized_bindings.iter()
+            .map(|(binding, element)| (binding.group, binding.binding, *element))
+            .collect();
+        Some((slot, bindings))
+    }
+
+    /// Shader workgroup dimensions needed by native command encoding.
+    pub fn interop_workgroup_size(&self) -> [usize; 3] {
+        let size = self.cs_info.raw_wg_size;
+        [size.width, size.height, size.depth]
+    }
+
+    /// Dynamic threadgroup allocations required by the compiled shader.
+    pub fn interop_threadgroup_memory_sizes(&self) -> &[u32] {
+        &self.cs_info.work_group_memory_sizes
+    }
 }
 
 #[cfg(send_sync)]
@@ -1442,6 +1636,14 @@ impl Fence {
 
     pub fn raw_shared_event(&self) -> Option<&ProtocolObject<dyn MTLSharedEvent>> {
         self.shared_event.as_deref()
+    }
+
+    /// Retain the submission event as a Metal-Rust shared event for GPU waits.
+    pub fn metal_rust_submission_event(&self) -> Option<metal_rust::metal::Event> {
+        let event = self.shared_event.as_ref()?.clone();
+        // SAFETY: this is the live shared event owned by the HAL fence.
+        let event = unsafe { metal_rust_ffi::__private::objects::metal::SharedEvent::from_retained_mtl_shared_event(event) };
+        Some(metal_rust::metal::Event::from_ffi_event(event.as_event()))
     }
 }
 

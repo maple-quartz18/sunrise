@@ -4,7 +4,40 @@ This report distinguishes API availability from the command path used by the gam
 checked against the checked-in `third_party/wgpu-hal` source and the pinned Metal-Rust
 interop used by `sunrise-mod-render`.
 
-## Current result
+## GPU culling validation update — 2026-12-19
+
+The local development tree now includes a Metal-Rust / Metal 4 terrain-culling
+and indexed-indirect drawing path. It shares resources with wgpu's existing
+Metal backend. Ordinary wgpu work still uses its existing Metal command path;
+this is not a complete Metal 4 backend migration.
+
+On a Mac mini with Apple M6, the Video+ GPU Culling setting was enabled and
+the game reported Metal 4 culling and terrain drawing on the current frame.
+With the experimental ICB option enabled, it also reported GPU-generated ICB
+drawing. Reusing one ICB for opaque and cutout pipelines caused missing opaque
+terrain in this scene; allocating separate ICBs per pipeline restored it. The
+ICB option remains experimental.
+
+Hardware tests with Metal API and GPU shader validation enabled passed for the
+scalar culling reference, visible and culled pixels, nonzero indirect offsets,
+two terrain-style pipelines and multiple pages. A separate concurrent-submit
+test checked 16 native compute outputs while another thread submitted 256 wgpu
+command buffers. The native handoff waits on the specific wgpu submission fence;
+native completion is still waited on by the CPU.
+
+The same test world was inspected with ICB enabled and GPU Culling disabled:
+four ground-level directions and one high forest/coast overlook showed no large
+missing terrain. Pixel differences included changing clouds and water, so these
+screenshots are not proof of exact parity. A five-second high-altitude camera
+flight completed with ICB active; broader scenes and other hardware remain to
+be tested. On one ground-level scene, a five-second ICB run without validation
+averaged 44.6 FPS; the ordinary wgpu path previously showed about 97 FPS as an
+instantaneous reading, so this is not a controlled performance comparison.
+
+The sections below record the earlier bring-up state and have not been updated
+to describe the later culling work.
+
+## Earlier bring-up result
 
 | Surface | Result | Evidence |
 | --- | --- | --- |

@@ -7478,22 +7478,6 @@ template <typename A>
                 fun_name.clone()
             };
 
-            // https://web.archive.org/web/20181029003926/https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
-            if ep.stage == crate::ShaderStage::Compute && options.lang_version >= (2, 1) {
-                let total_threads =
-                    ep.workgroup_size[0] * ep.workgroup_size[1] * ep.workgroup_size[2];
-                write!(
-                    self.out,
-                    "[[max_total_threads_per_threadgroup({total_threads})]] "
-                )?;
-            }
-
-            // Write the entry point function's name, and begin its argument list.
-            if let Some(em_str) = em_str {
-                write!(self.out, "{em_str} ")?;
-            }
-            writeln!(self.out, "{result_type_name} {nested_fun_name}(")?;
-
             let mut args = Vec::new();
 
             // If we have produced a struct holding the `EntryPoint`'s
@@ -7851,6 +7835,45 @@ template <typename A>
                 });
             }
 
+            let mut packed_resources = Vec::new();
+            let mut packed_resource_name = None;
+            if let Some(slot) = pipeline_options.resource_buffer_slot
+                .filter(|_| matches!(ep.stage, crate::ShaderStage::Vertex | crate::ShaderStage::Fragment)) {
+                let (packed, rest): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| {
+                    arg.binding.starts_with(" [[texture(") || arg.binding.starts_with(" [[sampler(")
+                });
+                args = rest;
+                if !packed.is_empty() {
+                    let resource_type = self.namer.call(&format!("_{fun_name}_resources"));
+                    let resource_name = self.namer.call("_naga_stage_resources");
+                    writeln!(self.out, "struct {resource_type} {{")?;
+                    for arg in packed {
+                        let texture = arg.binding.starts_with(" [[texture(");
+                        let prefix = if texture { " [[texture(" } else { " [[sampler(" };
+                        let index: u32 = arg.binding.strip_prefix(prefix).and_then(|v| v.strip_suffix(")]]"))
+                            .and_then(|v| v.parse().ok()).expect("resolved resource slot");
+                        let id = index * 2 + u32::from(!texture);
+                        writeln!(self.out, "    {} {} [[id({id})]];", arg.ty_name, arg.name)?;
+                        packed_resources.push(arg.name);
+                    }
+                    writeln!(self.out, "}};")?;
+                    args.push(EntryPointArgument {
+                        ty_name: format!("constant {resource_type}&"),
+                        name: resource_name.clone(),
+                        binding: format!(" [[buffer({slot})]]"),
+                        init: None,
+                    });
+                    packed_resource_name = Some(resource_name);
+                }
+            }
+
+            if ep.stage == crate::ShaderStage::Compute && options.lang_version >= (2, 1) {
+                let total_threads = ep.workgroup_size[0] * ep.workgroup_size[1] * ep.workgroup_size[2];
+                write!(self.out, "[[max_total_threads_per_threadgroup({total_threads})]] ")?;
+            }
+            if let Some(em_str) = em_str { write!(self.out, "{em_str} ")?; }
+            writeln!(self.out, "{result_type_name} {nested_fun_name}(")?;
+
             let mut is_first_arg = true;
             for arg in &args {
                 if is_first_arg {
@@ -7901,6 +7924,11 @@ template <typename A>
 
             // end of the entry point argument list
             writeln!(self.out, ") {{")?;
+
+            for name in &packed_resources {
+                let resource_name = packed_resource_name.as_ref().expect("packed resource argument");
+                writeln!(self.out, "    auto {name} = {resource_name}.{name};")?;
+            }
 
             // Starting the function body.
             if do_vertex_pulling {
