@@ -564,10 +564,15 @@ mod tests {
         let output = make(128, wgpu::TextureFormat::Rgba16Float, 8);
         let depth = make(64, wgpu::TextureFormat::R32Float, 4);
         let motion = make(64, wgpu::TextureFormat::Rg16Float, 4);
-        let bar = |left: usize| {
+        let bar = |start: usize, vertical: bool| {
             let mut pixels = vec![0_u8; 128 * 128 * 8];
-            for y in 40..88 {
-                for x in left..left + 24 {
+            for across in 40..88 {
+                for along in start..start + 24 {
+                    let (x, y) = if vertical {
+                        (across, along)
+                    } else {
+                        (along, across)
+                    };
                     for c in 0..4 {
                         let i = (y * 128 + x) * 8 + c * 2;
                         pixels[i..i + 2].copy_from_slice(&0x3c00_u16.to_le_bytes());
@@ -588,98 +593,109 @@ mod tests {
                 texture.size(),
             )
         };
-        upload(&previous, &bar(32), 1024);
-        upload(&current, &bar(48), 1024);
-        let mut depth_data = vec![0_u8; 64 * 64 * 4];
-        let mut motion_data = depth_data.clone();
-        for y in 20..44 {
-            for x in 24..36 {
-                let i = (y * 64 + x) * 4;
-                depth_data[i..i + 4].copy_from_slice(&1.0_f32.to_le_bytes());
-                motion_data[i..i + 2].copy_from_slice(&0xc800_u16.to_le_bytes()); // -8 input pixels
-            }
-        }
-        upload(&depth, &depth_data, 256);
-        upload(&motion, &motion_data, 256);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 128 * 128 * 8,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        for scale in [1.0, 2.0] {
-            let mut fx = Interpolator::new_with_sizes(&device, [64, 64], [128, 128]).unwrap();
-            fx.motion_scale_override = Some([scale, scale]);
-            for index in 0..3 {
-                let submission = queue.submit([]);
-                // SAFETY: the submitted writes initialize all textures, there are
-                // no concurrent accesses, and the call waits for Metal completion.
-                let ready = unsafe {
-                    fx.interpolate_wgpu_and_wait(
-                        &device,
-                        submission,
-                        WgpuFrame {
-                            previous: &previous,
-                            current: if index < 2 { &previous } else { &current },
-                            depth: &depth,
-                            motion: &motion,
-                            output: &output,
-                            delta_seconds: 1.0 / 60.0,
-                            near: 0.1,
-                            far: 512.0,
-                            fov_degrees: 70.0,
-                            aspect_ratio: 1.0,
-                            reset: false,
-                        },
-                    )
+        for vertical in [false, true] {
+            upload(&previous, &bar(32, vertical), 1024);
+            upload(&current, &bar(48, vertical), 1024);
+            let mut depth_data = vec![0_u8; 64 * 64 * 4];
+            let mut motion_data = depth_data.clone();
+            for across in 20..44 {
+                for along in 24..36 {
+                    let (x, y) = if vertical {
+                        (across, along)
+                    } else {
+                        (along, across)
+                    };
+                    let i = (y * 64 + x) * 4;
+                    depth_data[i..i + 4].copy_from_slice(&1.0_f32.to_le_bytes());
+                    let component = i + usize::from(vertical) * 2;
+                    motion_data[component..component + 2]
+                        .copy_from_slice(&0xc800_u16.to_le_bytes()); // -8 input pixels
                 }
-                .unwrap();
-                assert_eq!(ready, index == 2);
             }
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                output.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(1024),
-                        rows_per_image: Some(128),
+            upload(&depth, &depth_data, 256);
+            upload(&motion, &motion_data, 256);
+            for scale in [1.0, 2.0] {
+                let mut fx = Interpolator::new_with_sizes(&device, [64, 64], [128, 128]).unwrap();
+                fx.motion_scale_override = Some([scale, scale]);
+                for index in 0..3 {
+                    let submission = queue.submit([]);
+                    // SAFETY: the submitted writes initialize all textures, there are
+                    // no concurrent accesses, and the call waits for Metal completion.
+                    let ready = unsafe {
+                        fx.interpolate_wgpu_and_wait(
+                            &device,
+                            submission,
+                            WgpuFrame {
+                                previous: &previous,
+                                current: if index < 2 { &previous } else { &current },
+                                depth: &depth,
+                                motion: &motion,
+                                output: &output,
+                                delta_seconds: 1.0 / 60.0,
+                                near: 0.1,
+                                far: 512.0,
+                                fov_degrees: 70.0,
+                                aspect_ratio: 1.0,
+                                reset: false,
+                            },
+                        )
+                    }
+                    .unwrap();
+                    assert_eq!(ready, index == 2);
+                }
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    output.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(1024),
+                            rows_per_image: Some(128),
+                        },
                     },
-                },
-                output.size(),
-            );
-            queue.submit([encoder.finish()]);
-            let (tx, rx) = std::sync::mpsc::channel();
-            readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-                tx.send(r).unwrap();
-            });
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            rx.recv().unwrap().unwrap();
-            let data = readback.slice(..).get_mapped_range().unwrap();
-            let red = |x: usize| {
-                let i = (64 * 128 + x) * 8;
-                u16::from_le_bytes([data[i], data[i + 1]])
-            };
-            let mismatch = (0..128)
-                .filter(|&x| (red(x) > 0x3800) != (40..64).contains(&x))
-                .count();
-            eprintln!(
-                "half-resolution motion scale {scale}: midpoint scanline mismatch={mismatch}, x44={:#x}, x68={:#x}",
-                red(44),
-                red(68)
-            );
-            if scale == 1.0 {
-                assert!(mismatch <= 2, "midpoint scanline mismatch: {mismatch}");
-                assert!(
-                    red(44) > 0x3000 && red(68) < 0x2000,
-                    "half-resolution motion midpoint: x44={:#x} x68={:#x}",
+                    output.size(),
+                );
+                queue.submit([encoder.finish()]);
+                let (tx, rx) = std::sync::mpsc::channel();
+                readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    tx.send(r).unwrap();
+                });
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                rx.recv().unwrap().unwrap();
+                let data = readback.slice(..).get_mapped_range().unwrap();
+                let red = |along: usize| {
+                    let (x, y) = if vertical { (64, along) } else { (along, 64) };
+                    let i = (y * 128 + x) * 8;
+                    u16::from_le_bytes([data[i], data[i + 1]])
+                };
+                let mismatch = (0..128)
+                    .filter(|&x| (red(x) > 0x3800) != (40..64).contains(&x))
+                    .count();
+                eprintln!(
+                    "half-resolution {} motion scale {scale}: midpoint scanline mismatch={mismatch}, p44={:#x}, p68={:#x}",
+                    if vertical { "vertical" } else { "horizontal" },
                     red(44),
                     red(68)
                 );
+                if scale == 1.0 {
+                    assert!(mismatch <= 2, "midpoint scanline mismatch: {mismatch}");
+                    assert!(
+                        red(44) > 0x3000 && red(68) < 0x2000,
+                        "half-resolution motion midpoint: x44={:#x} x68={:#x}",
+                        red(44),
+                        red(68)
+                    );
+                }
+                drop(data);
+                readback.unmap();
             }
-            drop(data);
-            readback.unmap();
         }
     }
 
