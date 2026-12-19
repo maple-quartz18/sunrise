@@ -75,6 +75,8 @@ pub struct Interpolator {
     output_size: [u32; 2],
     color_format: wgpu::TextureFormat,
     required_usage: [usize; 5],
+    camera_matrices_supported: bool,
+    camera_matrices_active: bool,
 }
 
 struct InterpolationSlot {
@@ -142,6 +144,13 @@ impl Drop for PendingInterpolation {
     }
 }
 
+/// Column-major matrices for camera-relative scene coordinates with a stable origin.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraMatrices {
+    pub world_to_view: [[f32; 4]; 4],
+    pub view_to_clip: [[f32; 4]; 4],
+}
+
 /// wgpu-owned textures and camera values for one frame.
 pub struct WgpuFrame<'a> {
     pub previous: &'a wgpu::Texture,
@@ -154,6 +163,7 @@ pub struct WgpuFrame<'a> {
     pub far: f32,
     pub fov_degrees: f32,
     pub aspect_ratio: f32,
+    pub camera_matrices: Option<CameraMatrices>,
     pub reset: bool,
 }
 
@@ -170,6 +180,7 @@ pub struct Frame<'a> {
     pub far: f32,
     pub fov_degrees: f32,
     pub aspect_ratio: f32,
+    pub camera_matrices: Option<CameraMatrices>,
     pub reset: bool,
 }
 
@@ -244,6 +255,11 @@ impl Interpolator {
         let effect = desc
             .new_frame_interpolator(&native, &compiler)
             .map_err(map)?;
+        let camera_matrices_supported = match effect.world_to_view_matrix() {
+            Ok(_) => true,
+            Err(error) if error.kind() == metal_rust::ErrorKind::Unsupported => false,
+            Err(error) => return Err(error.to_string()),
+        };
         let color_usage = effect.color_texture_usage().map_err(map)?.as_raw();
         let required_usage = [
             color_usage,
@@ -272,6 +288,8 @@ impl Interpolator {
             output_size,
             color_format,
             required_usage,
+            camera_matrices_supported,
+            camera_matrices_active: false,
         })
     }
 
@@ -409,6 +427,7 @@ impl Interpolator {
                     far: frame.far,
                     fov_degrees: frame.fov_degrees,
                     aspect_ratio: frame.aspect_ratio,
+                    camera_matrices: frame.camera_matrices,
                     reset: frame.reset,
                 },
                 producer_wait.as_ref().map(|(event, value)| (event, *value)),
@@ -505,7 +524,12 @@ impl Interpolator {
         self.poisoned = true;
         let fx = &self.effect;
         // A failed submission cannot leave the next frame believing history is valid.
-        let prior = if frame.reset { 0 } else { self.history_frames };
+        let matrices_active = self.camera_matrices_supported && frame.camera_matrices.is_some();
+        let prior = if frame.reset || matrices_active != self.camera_matrices_active {
+            0
+        } else {
+            self.history_frames
+        };
         let reset = prior == 0;
         self.history_frames = 0;
         fx.set_prev_color_texture(Some(frame.previous))
@@ -533,6 +557,21 @@ impl Interpolator {
         fx.set_far_plane(frame.far).map_err(err)?;
         fx.set_field_of_view(frame.fov_degrees).map_err(err)?;
         fx.set_aspect_ratio(frame.aspect_ratio).map_err(err)?;
+        if self.camera_matrices_supported {
+            let (world, projection) = match frame.camera_matrices {
+                Some(matrices) => (
+                    metal_rust::Matrix4x4::new(matrices.world_to_view)
+                        .map_err(|e| e.to_string())?,
+                    metal_rust::Matrix4x4::new(matrices.view_to_clip).map_err(|e| e.to_string())?,
+                ),
+                None => (
+                    metal_rust::Matrix4x4::identity(),
+                    metal_rust::Matrix4x4::identity(),
+                ),
+            };
+            fx.set_world_to_view_matrix(world).map_err(err)?;
+            fx.set_view_to_clip_matrix(projection).map_err(err)?;
+        }
         fx.set_should_reset_history(reset).map_err(err)?;
         slot.allocator.reset_safe().map_err(err)?;
         slot.residency.remove_all_allocations().map_err(err)?;
@@ -576,6 +615,7 @@ impl Interpolator {
             slot.pending.take().expect("submitted above").wait()?;
         }
         self.history_frames = prior.saturating_add(1).min(2);
+        self.camera_matrices_active = matrices_active;
         self.poisoned = false;
         Ok(prior >= 2)
     }
@@ -694,11 +734,39 @@ mod tests {
             }
             upload(&depth, &depth_data, 256);
             upload(&motion, &motion_data, 256);
-            for scale in [1.0, 2.0] {
+            for (scale, matrices, camera_fraction) in [
+                (1.0, false, 0.0),
+                (2.0, false, 0.0),
+                (1.0, true, 1.0),
+                (1.0, true, 0.25),
+            ] {
                 let mut fx = Interpolator::new_with_sizes(&device, [64, 64], [128, 128]).unwrap();
                 fx.motion_scale_override = Some([scale, scale]);
                 for index in 0..3 {
                     let submission = queue.submit([]);
+                    // A near-plane camera translation projects to the same
+                    // 16 output pixels as the supplied motion vector.
+                    let camera_matrices = matrices.then(|| {
+                        let tangent = (70.0_f32.to_radians() * 0.5).tan();
+                        let mut view = metal_rust::Matrix4x4::identity().columns;
+                        if index == 2 {
+                            let displacement = 0.25 * 0.1 * tangent * camera_fraction;
+                            view[3][usize::from(vertical)] = if vertical {
+                                -displacement
+                            } else {
+                                displacement
+                            };
+                        }
+                        super::CameraMatrices {
+                            world_to_view: view,
+                            view_to_clip: [
+                                [1.0 / tangent, 0.0, 0.0, 0.0],
+                                [0.0, 1.0 / tangent, 0.0, 0.0],
+                                [0.0, 0.0, 0.1 / 511.9, -1.0],
+                                [0.0, 0.0, 51.2 / 511.9, 0.0],
+                            ],
+                        }
+                    });
                     // SAFETY: the submitted writes initialize all textures, there are
                     // no concurrent accesses, and the call waits for Metal completion.
                     let ready = unsafe {
@@ -716,12 +784,27 @@ mod tests {
                                 far: 512.0,
                                 fov_degrees: 70.0,
                                 aspect_ratio: 1.0,
+                                camera_matrices,
                                 reset: false,
                             },
                         )
                     }
                     .unwrap();
                     assert_eq!(ready, index == 2);
+                    if matrices {
+                        assert_eq!(fx.camera_matrices_active, fx.camera_matrices_supported);
+                        if fx.camera_matrices_supported {
+                            let expected = camera_matrices.unwrap();
+                            assert_eq!(
+                                fx.effect.world_to_view_matrix().unwrap().columns,
+                                expected.world_to_view
+                            );
+                            assert_eq!(
+                                fx.effect.view_to_clip_matrix().unwrap().columns,
+                                expected.view_to_clip
+                            );
+                        }
+                    }
                 }
                 let mut encoder = device.create_command_encoder(&Default::default());
                 encoder.copy_texture_to_buffer(
@@ -753,8 +836,9 @@ mod tests {
                     .filter(|&x| (red(x) > 0x3800) != (40..64).contains(&x))
                     .count();
                 eprintln!(
-                    "half-resolution {} motion scale {scale}: midpoint scanline mismatch={mismatch}, p44={:#x}, p68={:#x}",
+                    "half-resolution {} motion scale {scale}, camera matrices {matrices}, camera fraction {camera_fraction}, supported {}: midpoint scanline mismatch={mismatch}, p44={:#x}, p68={:#x}",
                     if vertical { "vertical" } else { "horizontal" },
+                    fx.camera_matrices_supported,
                     red(44),
                     red(68)
                 );
@@ -885,6 +969,7 @@ mod tests {
                     far: 512.0,
                     fov_degrees: 70.0,
                     aspect_ratio: 1.0,
+                    camera_matrices: None,
                     reset: false,
                 })
             }
@@ -1088,6 +1173,7 @@ mod tests {
                         far: 512.0,
                         fov_degrees: 70.0,
                         aspect_ratio: 1.0,
+                        camera_matrices: None,
                         reset: false,
                     },
                 )
@@ -1174,6 +1260,7 @@ mod tests {
                         far: 512.0,
                         fov_degrees: 70.0,
                         aspect_ratio: 1.0,
+                        camera_matrices: None,
                         reset: index == 0,
                     },
                 )
@@ -1216,6 +1303,7 @@ mod tests {
                     far: 512.0,
                     fov_degrees: 70.0,
                     aspect_ratio: 1.0,
+                    camera_matrices: None,
                     reset: false,
                 },
             )
@@ -1237,6 +1325,7 @@ mod tests {
                     far: 512.0,
                     fov_degrees: 70.0,
                     aspect_ratio: 1.0,
+                    camera_matrices: None,
                     reset: false,
                 },
             )

@@ -11,6 +11,41 @@ fn metalfx_replays_live_scene_inputs() {
         std::env::var_os("SUNRISE_METALFX_REPLAY_DIR").expect("set SUNRISE_METALFX_REPLAY_DIR"),
     );
     let metadata = std::fs::read_to_string(directory.join("frame-01.toml")).unwrap();
+    let previous_metadata = std::fs::read_to_string(directory.join("frame-00.toml")).unwrap();
+    let matrices = |text: &str| {
+        let matrix = |name: &str| {
+            let value = text.lines().find_map(|line| {
+                line.split_once(" = ")
+                    .filter(|(key, _)| *key == name)
+                    .map(|(_, value)| value)
+            })?;
+            let values: Vec<f32> = value
+                .trim_matches('"')
+                .split(',')
+                .map(|value| value.parse().expect("camera matrix element"))
+                .collect();
+            let values: [f32; 16] = values.try_into().expect("16 camera matrix elements");
+            Some(std::array::from_fn(|column| {
+                std::array::from_fn(|row| values[column * 4 + row])
+            }))
+        };
+        match (
+            matrix("world_to_view_column_major"),
+            matrix("view_to_clip_column_major"),
+        ) {
+            (Some(world_to_view), Some(view_to_clip)) => {
+                Some(sunrise_metalfx::interpolation::CameraMatrices {
+                    world_to_view,
+                    view_to_clip,
+                })
+            }
+            (None, None) => None,
+            _ => panic!("fixture must contain both camera matrices"),
+        }
+    };
+    let previous_matrices = matrices(&previous_metadata);
+    let current_matrices = matrices(&metadata);
+    assert_eq!(previous_matrices.is_some(), current_matrices.is_some());
     let field = |name: &str| -> &str {
         metadata
             .lines()
@@ -157,6 +192,11 @@ fn metalfx_replays_live_scene_inputs() {
                     far: field("far_plane").parse().unwrap(),
                     fov_degrees: field("field_of_view_degrees").parse().unwrap(),
                     aspect_ratio: width as f32 / height as f32,
+                    camera_matrices: if index == 3 {
+                        current_matrices
+                    } else {
+                        previous_matrices
+                    },
                     reset: index == 0,
                 },
             )

@@ -92,6 +92,8 @@ pub struct FrameGen {
     last_interpolation: Option<Instant>,
     /// The last frame's unjittered `view_proj` and camera.
     previous: Option<(DMat4, DVec3)>,
+    /// Stable origin for MetalFX's world-to-view matrix, rebased on long travel.
+    camera_matrix_origin: Option<DVec3>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
     hand: Vec<crate::mesher::Vertex>,
     hand_view: Mat4,
@@ -146,6 +148,13 @@ pub struct Camera {
     pub near: f32,
     pub far: f32,
     pub fov_y: f32,
+    pub matrices: Option<CameraMatrices>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CameraMatrices {
+    pub world_to_view: Mat4,
+    pub view_to_clip: Mat4,
 }
 
 impl FrameGen {
@@ -169,6 +178,7 @@ impl FrameGen {
             interval: Duration::from_millis(16),
             last_interpolation: None,
             previous: None,
+            camera_matrix_origin: None,
             hand: Vec::new(),
             hand_view: Mat4::IDENTITY,
             offscreen_generated: None,
@@ -206,6 +216,7 @@ impl FrameGen {
     /// Forget the prior scene without tearing down the presentation thread.
     pub(super) fn reset_history(&mut self) {
         self.previous = None;
+        self.camera_matrix_origin = None;
         self.last_interpolation = None;
         self.hand.clear();
         if let Some(motion) = &mut self.motion {
@@ -312,6 +323,47 @@ impl FrameGen {
             }
             let transform = super::world_post::reprojection(p, pc, current, camera).as_mat4();
             transform.is_finite().then_some(transform)
+        })
+    }
+
+    /// Match the actual scene's view and lens while keeping the world origin
+    /// close enough to the camera for stable f32 matrices at large coordinates.
+    pub fn camera_matrices(
+        &mut self,
+        view: Mat4,
+        projection: Mat4,
+        camera: DVec3,
+    ) -> Option<CameraMatrices> {
+        const REBASE_DISTANCE: f64 = 4096.0;
+        let view_determinant = view.determinant();
+        let projection_determinant = projection.determinant();
+        if !view.is_finite()
+            || !projection.is_finite()
+            || !camera.is_finite()
+            || !view_determinant.is_finite()
+            || !projection_determinant.is_finite()
+            || view_determinant == 0.0
+            || projection_determinant == 0.0
+        {
+            self.camera_matrix_origin = None;
+            return None;
+        }
+        let rebase = self
+            .camera_matrix_origin
+            .is_none_or(|origin| (camera - origin).length() > REBASE_DISTANCE);
+        if rebase {
+            if self.camera_matrix_origin.is_some()
+                && let Some(gpu) = &mut self.gpu
+            {
+                gpu.reset = true;
+            }
+            self.camera_matrix_origin = Some(camera);
+        }
+        let origin = self.camera_matrix_origin?;
+        let world_to_view = view * Mat4::from_translation((origin - camera).as_vec3());
+        world_to_view.is_finite().then_some(CameraMatrices {
+            world_to_view,
+            view_to_clip: projection,
         })
     }
 
@@ -555,6 +607,7 @@ impl FrameGen {
                                     near_plane: camera.near,
                                     far_plane: camera.far,
                                     field_of_view_degrees: camera.fov_y.to_degrees(),
+                                    camera_matrices: camera.matrices,
                                     motion_in_pixels: true,
                                 },
                             );
@@ -579,6 +632,7 @@ impl FrameGen {
                         near_plane: camera.near,
                         far_plane: camera.far,
                         field_of_view_degrees: camera.fov_y.to_degrees(),
+                        camera_matrices: camera.matrices,
                         motion_in_pixels: false,
                     },
                 );
@@ -1057,6 +1111,28 @@ mod tests {
         assert!(fg.camera_motion(cut, DVec3::ZERO).is_some());
         assert!(fg.camera_motion(cut, DVec3::splat(f64::NAN)).is_none());
         assert!(fg.camera_motion(cut, DVec3::ZERO).is_none());
+    }
+
+    #[test]
+    fn camera_matrices_preserve_render_transform_at_large_world_coordinates() {
+        let mut fg = FrameGen::new();
+        let projection = super::super::world_projection(70.0, 16.0 / 9.0, 512.0);
+        let view =
+            Mat4::from_rotation_y(0.3) * Mat4::from_translation(glam::Vec3::new(0.0, 0.1, 0.0));
+        let camera = DVec3::new(29_999_000.25, 64.0, -29_998_000.5);
+        let first = fg.camera_matrices(view, projection, camera).unwrap();
+        assert_eq!(first.view_to_clip, projection);
+        let next = camera + DVec3::new(0.125, 1.0, -0.25);
+        let matrices = fg.camera_matrices(view, projection, next).unwrap();
+        let anchored_point = glam::Vec3::new(2.0, 3.0, -7.0);
+        let actual =
+            (matrices.view_to_clip * matrices.world_to_view).transform_point3(anchored_point);
+        let expected =
+            (projection * view).transform_point3(anchored_point + (camera - next).as_vec3());
+        assert!((actual - expected).length() < 1e-5);
+        let far = next + DVec3::new(5000.0, 0.0, 0.0);
+        fg.camera_matrices(view, projection, far).unwrap();
+        assert_eq!(fg.camera_matrix_origin, Some(far));
     }
 
     #[test]

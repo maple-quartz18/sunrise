@@ -4255,6 +4255,8 @@ impl Renderer {
                 size,
                 jittered,
                 view_proj,
+                camera_view: pose * views.primary().view,
+                camera_projection: views.primary().projection,
                 hand_view_proj,
                 hand_quads,
                 made_hand_vertex,

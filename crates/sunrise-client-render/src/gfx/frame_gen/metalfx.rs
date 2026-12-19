@@ -246,6 +246,12 @@ impl Inputs {
                     far: camera.far,
                     fov_degrees: camera.fov_y.to_degrees(),
                     aspect_ratio: self.output_size[0] as f32 / self.output_size[1] as f32,
+                    camera_matrices: camera.matrices.map(|matrices| {
+                        sunrise_metalfx::interpolation::CameraMatrices {
+                            world_to_view: matrices.world_to_view.to_cols_array_2d(),
+                            view_to_clip: matrices.view_to_clip.to_cols_array_2d(),
+                        }
+                    }),
                     reset,
                 },
             )

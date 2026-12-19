@@ -29,6 +29,8 @@ pub(in crate::gfx) struct PostPassArgs<'a> {
     pub(in crate::gfx) size: [u32; 2],
     pub(in crate::gfx) jittered: Mat4,
     pub(in crate::gfx) view_proj: Mat4,
+    pub(in crate::gfx) camera_view: Mat4,
+    pub(in crate::gfx) camera_projection: Mat4,
     pub(in crate::gfx) hand_view_proj: Mat4,
     pub(in crate::gfx) hand_quads: u32,
     pub(in crate::gfx) made_hand_vertex: i32,
@@ -99,6 +101,8 @@ impl Renderer {
             size,
             jittered,
             view_proj,
+            camera_view,
+            camera_projection,
             hand_view_proj,
             hand_quads,
             made_hand_vertex,
@@ -432,6 +436,12 @@ impl Renderer {
             self.pack_post = Some((dimension, Some(post)));
             ran?;
         } else if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
+            let matrices = if self.frame_gen.metal_requested {
+                self.frame_gen
+                    .camera_matrices(camera_view, camera_projection, frame.camera)
+            } else {
+                None
+            };
             let camera = frame_gen::Camera {
                 frame_time: started,
                 jittered,
@@ -443,6 +453,7 @@ impl Renderer {
                 near: NEAR_PLANE,
                 far: frame.depth_far,
                 fov_y: frame.fov_degrees.to_radians(),
+                matrices,
             };
             let overlay = Overlay {
                 hand_quads: hand_quads * u32::from(!pack_draws_hand),

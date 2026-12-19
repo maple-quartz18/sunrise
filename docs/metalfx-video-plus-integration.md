@@ -69,6 +69,12 @@ changes, resize, scene reset and large camera teleports. These inputs do not yet
 constitute a claim of complete motion coverage for every particle, shader-pack effect
 or animated surface.
 
+On macOS 27 and newer, MetalFX also receives the unjittered projection and
+world-to-view transform used by Sunrise. The view matrix uses a stable nearby
+world origin to preserve precision at large coordinates; rebasing that origin
+resets interpolation history. On older systems without the matrix selectors,
+the existing camera and object motion vectors remain in use.
+
 The presenter has its own thread and reuses frame textures. For a ready generated
 frame it submits and presents the generated image followed by the real image. Hand
 and HUD overlays are handled by Sunrise's existing paths. With
@@ -94,7 +100,16 @@ output rather than the FSR output.
   presentation timing for the new threaded path.
 - Half-resolution motion tests cover horizontal and vertical movement. In the tested
   pattern, the current input-pixel scale matched the midpoint scanline; an additional
-  factor of two displaced it. These results do not cover every scene or device.
+  factor of two displaced it. On macOS 27, matching camera matrices and full motion
+  vectors also produced the expected midpoint in both directions, for both pure
+  camera movement and combined camera/object movement. These results do not cover
+  every scene or device.
+- In the combined spatial/interpolation synthetic pattern, enabling the camera
+  matrices increased the measured midpoint RGB error from about 170 to 710, while
+  both remained below the endpoint errors of about 75,600. This pattern does not
+  provide object motion for its moving texture; it is not evidence that the new
+  camera matrices improve image quality in all scenes. In-game comparison remains
+  necessary.
 - Apple's Metal 4 guidance places frame interpolation after tone mapping. Sunrise's
   layered HDR path currently interpolates the world before `draw_overlay` runs the
   HDR tone curve; the generated and real frames are tone-mapped afterward. The

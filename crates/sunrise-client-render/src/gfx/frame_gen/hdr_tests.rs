@@ -147,6 +147,14 @@ impl Run {
                 near: 0.05,
                 far: 512.0,
                 fov_y: 1.2,
+                matrices: Some(super::CameraMatrices {
+                    world_to_view: Mat4::IDENTITY,
+                    view_to_clip: super::super::world_projection(
+                        1.2_f32.to_degrees(),
+                        SIZE[0] as f32 / SIZE[1] as f32,
+                        512.0,
+                    ),
+                }),
             },
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
@@ -281,6 +289,8 @@ fn metalfx_fixture_records_pixel_motion_and_generated_frames() {
     let manifest = std::fs::read_to_string(directory.path().join("frame-01.toml")).unwrap();
     assert!(manifest.contains("previous_minus_current in render pixels"));
     assert!(manifest.contains("motion_format = \"Rg16Float\""));
+    assert!(manifest.contains("world_to_view_column_major = "));
+    assert!(manifest.contains("view_to_clip_column_major = "));
     assert!(manifest.contains("sunrise-midpoint_format = \"Rgba16Float\""));
     assert!(
         directory
@@ -820,6 +830,18 @@ fn metalfx_worker_hands_frames_to_presenter_after_submission() {
         assert_eq!(pair.second, real);
         assert!(pair.spare.is_none());
     }
+    let projection = run.camera.matrices.unwrap().view_to_clip;
+    run.fg
+        .camera_matrices(Mat4::IDENTITY, projection, glam::DVec3::ZERO)
+        .unwrap();
+    run.fg.gpu.as_mut().unwrap().reset = false;
+    run.fg
+        .camera_matrices(Mat4::IDENTITY, projection, glam::DVec3::X * 5000.0)
+        .unwrap();
+    assert!(
+        run.fg.gpu.as_ref().unwrap().reset,
+        "camera-origin rebase must reset interpolation history"
+    );
 }
 
 #[cfg(target_os = "macos")]

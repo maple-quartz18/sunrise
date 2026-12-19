@@ -17,6 +17,7 @@ pub(super) struct CameraMetadata {
     pub near_plane: f32,
     pub far_plane: f32,
     pub field_of_view_degrees: f32,
+    pub camera_matrices: Option<super::CameraMatrices>,
     /// MetalFX receives pixel displacement; Sunrise's FSR path uses UVs.
     pub motion_in_pixels: bool,
 }
@@ -194,6 +195,20 @@ impl Capture {
                 pending.camera.far_plane,
                 pending.camera.field_of_view_degrees,
             );
+            if let Some(matrices) = pending.camera.camera_matrices {
+                for (name, matrix) in [
+                    ("world_to_view", matrices.world_to_view),
+                    ("view_to_clip", matrices.view_to_clip),
+                ] {
+                    let values = matrix
+                        .to_cols_array()
+                        .into_iter()
+                        .map(|value| value.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    manifest.push_str(&format!("{name}_column_major = \"{values}\"\n"));
+                }
+            }
             for plane in &pending.planes {
                 let bytes = match plane.buffer.slice(..).get_mapped_range() {
                     Ok(bytes) => bytes,
