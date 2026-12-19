@@ -19,8 +19,8 @@ sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The launched game's renderer is wgpu/Metal. This pinned FFI boundary supplies the audited
 # MTLDevice and MTLTexture accessors used by render::metal to import Metal-Rust textures.
-metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "b511851b59dcda38a5a0b6caf886b202c00a8bed" }
-metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "b511851b59dcda38a5a0b6caf886b202c00a8bed" }
+metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "40a136b9255d28407ddea825a6523d6c4b2e2d86" }
+metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "40a136b9255d28407ddea825a6523d6c4b2e2d86" }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLResource", "MTLTexture"] }
 wgpu = { version = "31.0.0", default-features = false, features = ["metal"] }
