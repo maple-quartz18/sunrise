@@ -173,7 +173,6 @@ impl ObjectMotion {
                         .as_ref()
                         .map_or(now[i].pos, |then| (Vec3::from(then[i].pos) + shift).into()),
                     uv: now[i].uv,
-                    // The whole layer, unmasked, as frame generation has always tested it.
                     flags: new
                         | if translucent(now[i].layer) {
                             TRANSLUCENT
@@ -182,7 +181,7 @@ impl ObjectMotion {
                         },
                 };
                 for q in (0..now.len() / 4).map(|q| q * 4) {
-                    if !self.translucent_items && translucent(now[q].layer & 0xffff)
+                    if !self.translucent_items && translucent(now[q].layer)
                         || new != 0 && !writes_depth(now[q].layer)
                     {
                         continue;
@@ -305,7 +304,7 @@ impl ObjectMotion {
 
 fn translucent(layer: u32) -> bool {
     matches!(
-        layer,
+        layer & 0xffff,
         super::super::entity_batch::TRANSLUCENT_ITEM_OVERLAY
             | super::super::entity_batch::TRANSLUCENT_GLINT_ITEM_OVERLAY
     )
@@ -462,8 +461,47 @@ mod tests {
                 motion.track(&item, &[(0, 7)], DVec3::ZERO);
                 motion.track(&item, &[(0, 7)], DVec3::ZERO);
                 assert_eq!(motion.staged.len(), if with_atlas { 6 } else { 0 });
+                if with_atlas {
+                    assert!(
+                        motion
+                            .staged
+                            .iter()
+                            .all(|vertex| vertex.flags & TRANSLUCENT != 0)
+                    );
+                }
             }
         }
+    }
+
+    /// A translucent HDR item doesn't write world depth, but its visible texels
+    /// still need their own motion instead of the background's camera motion.
+    #[test]
+    #[ignore = "daily"]
+    fn hdr_translucent_item_keeps_motion_without_depth_write() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = super::super::optical_flow::tests::device() else {
+            return;
+        };
+        let size = [8, 4];
+        let projection = Mat4::orthographic_rh(0.0, 8.0, 0.0, 4.0, 1.0, 10.0);
+        let depth = depth(&device, &queue, size, 0.0);
+        let atlas = super::super::optical_flow::tests::upload(&device, &queue, [1, 1], &[255; 4]);
+        let mut motion = ObjectMotion::new(&device, Some(atlas), false);
+        let layer = TRANSLUCENT_ITEM_OVERLAY | 3 << 16;
+        motion.track(&square(0.5, layer), &[(0, 7)], DVec3::ZERO);
+        motion.track(&square(0.0, layer), &[(0, 7)], DVec3::ZERO);
+        motion.prepare(&device, &queue, size, projection, projection, projection);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let view = motion.draw(&device, &mut encoder, &depth);
+        queue.submit([encoder.finish()]);
+        let bytes = super::super::optical_flow::tests::read(&device, &queue, view.texture(), 8);
+        let offset = (2 * size[0] as usize + 1) * 8;
+        let pixel: [f32; 4] = std::array::from_fn(|channel| {
+            let i = offset + 2 * channel;
+            half::f16::from_le_bytes([bytes[i], bytes[i + 1]]).to_f32()
+        });
+        assert!((pixel[0] - 0.5 / 8.0).abs() < 1e-4, "motion: {pixel:?}");
+        assert_eq!(pixel[2], 1.0, "visible item must override camera motion");
     }
 
     /// A depth texture at `size` holding `value` everywhere.

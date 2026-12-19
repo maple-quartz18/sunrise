@@ -107,12 +107,15 @@ output rather than the FSR output.
   vectors also produced the expected midpoint in both directions, for both pure
   camera movement and combined camera/object movement. These results do not cover
   every scene or device.
-- In the combined spatial/interpolation synthetic pattern, enabling the camera
-  matrices increased the measured midpoint RGB error from about 170 to 710, while
-  both remained below the endpoint errors of about 75,600. This pattern does not
-  provide object motion for its moving texture; it is not evidence that the new
-  camera matrices improve image quality in all scenes. In-game comparison remains
-  necessary.
+- In the combined spatial/interpolation synthetic pattern, a moving image with
+  zero motion vectors produced midpoint RGB error about 170 without camera matrices
+  and 710 with them. Supplying a matching camera transform and motion vectors reduced
+  that error to 0 in the same test; endpoint errors were about 75,600. This isolates
+  the effect of missing motion in this pattern, not the quality of every scene.
+  In-game comparison remains necessary.
+- Translucent item motion now recognizes HDR and render flags in the upper layer
+  bits. A GPU test verifies a visible item that does not write depth retains its
+  own motion vector rather than being treated as background.
 - Apple's Metal 4 guidance places frame interpolation after tone mapping. Sunrise's
   layered HDR path currently interpolates the world before `draw_overlay` runs the
   HDR tone curve; the generated and real frames are tone-mapped afterward. The

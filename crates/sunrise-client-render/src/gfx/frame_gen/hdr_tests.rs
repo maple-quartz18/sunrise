@@ -480,80 +480,105 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
     run.post.set_spatial_scaling(true);
     let made = texture(&run.device, FLOAT);
     let made_view = made.create_view(&Default::default());
-    // Seed the temporal history with a still scene, then move it by four
-    // output pixels. The reference below follows the same spatial scaler.
-    for i in 0..21 {
-        let (scene, depth) = run
-            .post
-            .prepare(&run.device, SIZE, true)
-            .expect("spatial scene targets");
-        run.camera.depth = depth.clone();
-        run.camera.render_size = [SIZE[0] / 2, SIZE[1] / 2];
-        let world = run.fg.world(&run.device, &run.post, &run.config, FLOAT);
-        let source = upload(
-            &run.device,
-            &run.queue,
-            &light([if i == 20 { 4 } else { 0 }, 0]),
-        );
-        let mut producer = run.device.create_command_encoder(&Default::default());
-        run.post.finish_with(
-            &mut producer,
-            &scene,
-            &run.post.bind(&run.device, &source),
-            None,
-        );
-        drop(producer.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.01),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        }));
-        assert!(run.post.prepare_spatial(&mut producer));
-        let submitted = run.queue.submit([producer.finish()]);
-        let (group, completion) = run
-            .post
-            .encode_spatial(&run.device, &run.queue, submitted)
-            .expect("spatial scaler encoding");
-        let mut continuation = run.device.create_command_encoder(&Default::default());
-        run.post
-            .finish_spatial(&mut continuation, &world, group, None);
-        // SAFETY: the consumer was encoded after strict gating was enabled.
-        unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
-        let mut continuation = run.device.create_command_encoder(&Default::default());
-        run.camera.frame_time = std::time::Instant::now();
-        let generated = run.fg.generate(
-            &run.device,
-            &run.queue,
-            &mut continuation,
-            &run.post,
-            &made_view,
-            &run.camera,
-            Some(PEAK),
-            None,
-        );
-        if let Some(completion) = run.fg.take_metalfx_completion() {
-            // SAFETY: this test owns the device, queue and consumer resources.
-            unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
-        } else {
-            run.queue.submit([continuation.finish()]);
-        }
-        run.camera.reproject = Some(Mat4::IDENTITY);
-        if i == 20 {
-            assert!(
-                generated,
-                "MetalFX interpolation did not become ready after spatial scaling"
+    // Compare the same scene with and without its real camera motion.
+    let projection = run.camera.matrices.unwrap().view_to_clip;
+    let mut render = |supply_motion: bool, supply_matrices: bool| {
+        run.fg.stop();
+        run.fg.metal_requested = true;
+        run.camera.reproject = None;
+        run.camera.matrices = supply_matrices.then_some(super::CameraMatrices {
+            world_to_view: Mat4::IDENTITY,
+            view_to_clip: projection,
+        });
+        // Seed history with a still scene, then move by four output pixels.
+        for i in 0..21 {
+            let (scene, depth) = run
+                .post
+                .prepare(&run.device, SIZE, true)
+                .expect("spatial scene targets");
+            run.camera.depth = depth.clone();
+            run.camera.render_size = [SIZE[0] / 2, SIZE[1] / 2];
+            let world = run.fg.world(&run.device, &run.post, &run.config, FLOAT);
+            let source = upload(
+                &run.device,
+                &run.queue,
+                &light([if i == 20 { 4 } else { 0 }, 0]),
             );
+            let mut producer = run.device.create_command_encoder(&Default::default());
+            run.post.finish_with(
+                &mut producer,
+                &scene,
+                &run.post.bind(&run.device, &source),
+                None,
+            );
+            drop(producer.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.01),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            }));
+            assert!(run.post.prepare_spatial(&mut producer));
+            let submitted = run.queue.submit([producer.finish()]);
+            let (group, completion) = run
+                .post
+                .encode_spatial(&run.device, &run.queue, submitted)
+                .expect("spatial scaler encoding");
+            let mut continuation = run.device.create_command_encoder(&Default::default());
+            run.post
+                .finish_spatial(&mut continuation, &world, group, None);
+            // SAFETY: the consumer was encoded after strict gating was enabled.
+            unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
+            let mut continuation = run.device.create_command_encoder(&Default::default());
+            run.camera.frame_time = std::time::Instant::now();
+            if i == 20 && supply_motion {
+                // The synthetic image moves right by four output pixels. Give the
+                // depth-derived motion pass the equivalent camera translation for
+                // its constant reverse-Z depth, as a real camera movement would.
+                let z = -projection.w_axis.z / (0.01 + projection.z_axis.z);
+                let offset = (8.0 / SIZE[0] as f32) * -z / projection.x_axis.x;
+                let view = Mat4::from_translation(glam::Vec3::new(offset, 0.0, 0.0));
+                if let Some(matrices) = &mut run.camera.matrices {
+                    matrices.world_to_view = view;
+                }
+                run.camera.reproject = Some(projection * view.inverse() * projection.inverse());
+            }
+            let generated = run.fg.generate(
+                &run.device,
+                &run.queue,
+                &mut continuation,
+                &run.post,
+                &made_view,
+                &run.camera,
+                Some(PEAK),
+                None,
+            );
+            if let Some(completion) = run.fg.take_metalfx_completion() {
+                // SAFETY: this test owns the device, queue and consumer resources.
+                unsafe { completion.submit(&run.queue, vec![continuation.finish()]) }.unwrap();
+            } else {
+                run.queue.submit([continuation.finish()]);
+            }
+            run.camera.reproject = Some(Mat4::IDENTITY);
+            if i == 20 {
+                assert!(
+                    generated,
+                    "MetalFX interpolation did not become ready after spatial scaling"
+                );
+            }
         }
-    }
-    assert!(run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0));
-    let pixels = read_float(&run.device, &run.queue, &made);
+        assert!(run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0));
+        read_float(&run.device, &run.queue, &made)
+    };
+    let untracked_without_matrices = render(false, false);
+    let untracked = render(false, true);
+    let pixels = render(true, true);
     assert!(pixels.iter().flatten().all(|v| v.is_finite()));
     assert!(
         pixels
@@ -609,9 +634,19 @@ fn metalfx_spatial_and_interpolation_share_the_render_pipeline() {
             })
             .sum()
     };
-    let (mid, before, after) = (error(&pixels), error(&first), error(&last));
+    let (mid, missing_motion, no_matrices, before, after) = (
+        error(&pixels),
+        error(&untracked),
+        error(&untracked_without_matrices),
+        error(&first),
+        error(&last),
+    );
     eprintln!(
-        "spatial + MetalFX midpoint absolute RGB error: generated={mid:.2}, previous={before:.2}, current={after:.2}"
+        "spatial + MetalFX midpoint absolute RGB error: tracked={mid:.2}, missing motion={missing_motion:.2}, missing motion and matrices={no_matrices:.2}, previous={before:.2}, current={after:.2}"
+    );
+    assert!(
+        mid < missing_motion,
+        "camera motion should improve this moving scene"
     );
     assert!(
         mid < before.min(after),

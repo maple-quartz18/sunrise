@@ -44,6 +44,7 @@ sunrise-client-render gfx::frame_gen::hdr_tests::hdr_output_shows_a_made_frame_a
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_the_view_halfway_with_the_camera lib daily gpu
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_what_has_its_own_motion_vectors_halfway lib daily gpu
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_what_the_optical_flow_follows_halfway lib daily gpu
+sunrise-client-render gfx::frame_gen::motion::tests::hdr_translucent_item_keeps_motion_without_depth_write lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::new_runs_write_w_only_when_asked lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::tracks_each_entity_by_id lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::translucent_items_need_the_atlas lib daily gpu
