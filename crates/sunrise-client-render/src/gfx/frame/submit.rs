@@ -230,11 +230,17 @@ impl Renderer {
                 if frame == 1 || frame % 120 == 0 {
                     // SAFETY: the HAL guard only observes atomic counters on this live queue.
                     if let Some(queue) = unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() } {
+                        let [no_candidate, encode, submit, no_timeline] =
+                            queue.metal4_fallback_counts();
                         eprintln!(
-                            "SUNRISE_METAL4_TRACE frame={frame} native_render={} native_compute={} native_transfer={}",
+                            "SUNRISE_METAL4_TRACE frame={frame} native_render={} native_compute={} native_transfer={} fallback_no_candidate={} fallback_encode={} fallback_submit={} fallback_no_timeline={}",
                             queue.metal4_render_submissions(),
                             queue.metal4_compute_submissions(),
                             queue.metal4_transfer_submissions(),
+                            no_candidate,
+                            encode,
+                            submit,
+                            no_timeline,
                         );
                     }
                 }
