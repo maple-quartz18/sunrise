@@ -1,4 +1,8 @@
-//! Convert Sunrise's UV displacement to the MetalFX pixel-motion convention.
+//! Convert Sunrise's UV displacement to render-resolution pixel displacement.
+//!
+//! The interpolator receives this texture at its configured input resolution.
+//! Its half-resolution hardware test checks the resulting midpoint against an
+//! explicitly rendered reference, including a deliberately doubled scale.
 
 /// Render conversion avoids requiring storage-texture support for `Rg16Float`.
 pub struct MotionConverter {

@@ -57,6 +57,8 @@ impl ConsumerWait {
 
 /// Native interpolator associated with the exact device backing a wgpu device.
 pub struct Interpolator {
+    #[cfg(test)]
+    motion_scale_override: Option<[f32; 2]>,
     // Slots are dropped before the queue and keep submitted resources alive.
     slots: [InterpolationSlot; 2],
     next_slot: usize,
@@ -234,6 +236,8 @@ impl Interpolator {
         };
         let slots = [make_slot()?, make_slot()?];
         Ok(Self {
+            #[cfg(test)]
+            motion_scale_override: None,
             effect,
             device: native,
             wgpu_device: device.clone(),
@@ -443,8 +447,15 @@ impl Interpolator {
         fx.set_motion_texture(Some(frame.motion)).map_err(err)?;
         fx.set_output_texture(Some(frame.output)).map_err(err)?;
         fx.set_depth_reversed(true).map_err(err)?;
-        fx.set_motion_vector_scale_x(1.0).map_err(err)?;
-        fx.set_motion_vector_scale_y(1.0).map_err(err)?;
+        // The motion texture is expressed in configured input-resolution pixels.
+        // Doubling its scale for an upscaled color texture displaced the midpoint
+        // in the half-resolution real-device comparison below.
+        #[cfg(test)]
+        let scale = self.motion_scale_override.unwrap_or([1.0, 1.0]);
+        #[cfg(not(test))]
+        let scale = [1.0, 1.0];
+        fx.set_motion_vector_scale_x(scale[0]).map_err(err)?;
+        fx.set_motion_vector_scale_y(scale[1]).map_err(err)?;
         // Sunrise supplies the post-processed, non-jittered color image. The
         // motion preparation already removes the camera jitter from vectors.
         fx.set_jitter_offset_x(0.0).map_err(err)?;
@@ -517,7 +528,6 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let mut fx = Interpolator::new_with_sizes(&device, [64, 64], [128, 128]).unwrap();
         let make = |side, format, stride| {
             let size = wgpu::Extent3d {
                 width: side,
@@ -591,69 +601,86 @@ mod tests {
         }
         upload(&depth, &depth_data, 256);
         upload(&motion, &motion_data, 256);
-        for index in 0..3 {
-            let submission = queue.submit([]);
-            // SAFETY: the submitted writes initialize all textures, there are
-            // no concurrent accesses, and the call waits for Metal completion.
-            let ready = unsafe {
-                fx.interpolate_wgpu_and_wait(
-                    &device,
-                    submission,
-                    WgpuFrame {
-                        previous: &previous,
-                        current: if index < 2 { &previous } else { &current },
-                        depth: &depth,
-                        motion: &motion,
-                        output: &output,
-                        delta_seconds: 1.0 / 60.0,
-                        near: 0.1,
-                        far: 512.0,
-                        fov_degrees: 70.0,
-                        aspect_ratio: 1.0,
-                        reset: false,
-                    },
-                )
-            }
-            .unwrap();
-            assert_eq!(ready, index == 2);
-        }
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 128 * 128 * 8,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(1024),
-                    rows_per_image: Some(128),
+        for scale in [1.0, 2.0] {
+            let mut fx = Interpolator::new_with_sizes(&device, [64, 64], [128, 128]).unwrap();
+            fx.motion_scale_override = Some([scale, scale]);
+            for index in 0..3 {
+                let submission = queue.submit([]);
+                // SAFETY: the submitted writes initialize all textures, there are
+                // no concurrent accesses, and the call waits for Metal completion.
+                let ready = unsafe {
+                    fx.interpolate_wgpu_and_wait(
+                        &device,
+                        submission,
+                        WgpuFrame {
+                            previous: &previous,
+                            current: if index < 2 { &previous } else { &current },
+                            depth: &depth,
+                            motion: &motion,
+                            output: &output,
+                            delta_seconds: 1.0 / 60.0,
+                            near: 0.1,
+                            far: 512.0,
+                            fov_degrees: 70.0,
+                            aspect_ratio: 1.0,
+                            reset: false,
+                        },
+                    )
+                }
+                .unwrap();
+                assert_eq!(ready, index == 2);
+            }
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                output.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(1024),
+                        rows_per_image: Some(128),
+                    },
                 },
-            },
-            output.size(),
-        );
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).unwrap();
-        });
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        rx.recv().unwrap().unwrap();
-        let data = readback.slice(..).get_mapped_range().unwrap();
-        let red = |x: usize| {
-            let i = (64 * 128 + x) * 8;
-            u16::from_le_bytes([data[i], data[i + 1]])
-        };
-        assert!(
-            red(44) > 0x3000 && red(68) < 0x2000,
-            "half-resolution motion midpoint: x44={:#x} x68={:#x}",
-            red(44),
-            red(68)
-        );
+                output.size(),
+            );
+            queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                tx.send(r).unwrap();
+            });
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let data = readback.slice(..).get_mapped_range().unwrap();
+            let red = |x: usize| {
+                let i = (64 * 128 + x) * 8;
+                u16::from_le_bytes([data[i], data[i + 1]])
+            };
+            let mismatch = (0..128)
+                .filter(|&x| (red(x) > 0x3800) != (40..64).contains(&x))
+                .count();
+            eprintln!(
+                "half-resolution motion scale {scale}: midpoint scanline mismatch={mismatch}, x44={:#x}, x68={:#x}",
+                red(44),
+                red(68)
+            );
+            if scale == 1.0 {
+                assert!(mismatch <= 2, "midpoint scanline mismatch: {mismatch}");
+                assert!(
+                    red(44) > 0x3000 && red(68) < 0x2000,
+                    "half-resolution motion midpoint: x44={:#x} x68={:#x}",
+                    red(44),
+                    red(68)
+                );
+            }
+            drop(data);
+            readback.unmap();
+        }
     }
 
     #[test]
