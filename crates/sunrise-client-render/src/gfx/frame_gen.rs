@@ -16,6 +16,8 @@ mod fixture;
 #[cfg(test)]
 mod hdr_tests;
 mod interpolation;
+#[cfg(all(test, target_os = "macos"))]
+mod live_fixture_tests;
 #[cfg(target_os = "macos")]
 mod metalfx;
 pub(in crate::gfx) mod motion;
