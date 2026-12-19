@@ -38,7 +38,8 @@ command buffers. Texture initialization and per-frame ordering passes keep wgpu'
 resource tracker aware of reuse; Metal-Rust retains native resources through the GPU
 work. Allocator slots are reused only after completion; if all slots are busy, a
 new slot keeps the render thread from waiting for GPU completion. Completed
-surplus slots are released on a subsequent submission. The pool can grow with
+surplus slots are released after 120 submissions without reuse, avoiding churn
+when multiple submissions routinely overlap. The pool can grow with
 the number of in-flight submissions, so sustained producer overload
 still needs upstream frame pacing. Asynchronous interpolation requires a shared
 producer event and returns an error if one is unavailable.

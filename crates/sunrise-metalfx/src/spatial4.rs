@@ -2,6 +2,8 @@
 
 use metal_rust::metal::ResidencyAllocation;
 
+const SURPLUS_IDLE_SUBMISSIONS: u64 = 120;
+
 /// Owns the scaler and Metal 4 resources used for a pair of wgpu textures.
 pub struct Spatial4 {
     scaler: metal_rust::metal4_fx::SpatialScaler,
@@ -12,18 +14,20 @@ pub struct Spatial4 {
     _input: metal_rust::Texture,
     _output: metal_rust::Texture,
     poisoned: std::cell::Cell<bool>,
-    next_slot: std::cell::Cell<usize>,
+    sequence: std::cell::Cell<u64>,
 }
 
 struct SpatialSlot {
     pending: Option<metal_rust::metal4::SubmittedCommandBuffers>,
     allocator: metal_rust::metal4::CommandAllocator,
+    last_used: u64,
 }
 
 impl SpatialSlot {
     fn new(device: &metal_rust::Device) -> Result<Self, String> {
         Ok(Self {
             pending: None,
+            last_used: 0,
             allocator: device
                 .new_mtl4_command_allocator()
                 .map_err(|e| e.to_string())?,
@@ -133,7 +137,7 @@ impl Spatial4 {
             _input: input,
             _output: output,
             poisoned: std::cell::Cell::new(false),
-            next_slot: std::cell::Cell::new(0),
+            sequence: std::cell::Cell::new(0),
         })
     }
 
@@ -154,7 +158,11 @@ impl Spatial4 {
             return Err("Metal 4 spatial scaler requires recreation after an error".into());
         }
         let mut slots = self.slots.borrow_mut();
+        let sequence = self.sequence.get().wrapping_add(1);
+        self.sequence.set(sequence);
         while slots.len() > 2
+            && sequence.wrapping_sub(slots.last().expect("slot exists").last_used)
+                >= SURPLUS_IDLE_SUBMISSIONS
             && slots
                 .last()
                 .expect("slot exists")
@@ -167,10 +175,8 @@ impl Spatial4 {
                 previous.wait().map_err(err)?;
             }
         }
-        self.next_slot.set(self.next_slot.get() % slots.len());
         let mut available = None;
-        for offset in 0..slots.len() {
-            let index = (self.next_slot.get() + offset) % slots.len();
+        for index in 0..slots.len() {
             if slots[index]
                 .pending
                 .as_ref()
@@ -187,8 +193,8 @@ impl Spatial4 {
                 slots.len() - 1
             }
         };
-        self.next_slot.set((index + 1) % slots.len());
         let slot = &mut slots[index];
+        slot.last_used = sequence;
         if let Some(previous) = slot.pending.take() {
             previous.wait().map_err(err)?;
         }
@@ -373,6 +379,22 @@ mod tests {
             }
             drop(data);
             buffer.unmap();
+            let producer = queue.submit([]);
+            // SAFETY: the readback is complete and the returned event orders
+            // the next empty consumer after this scaling submission.
+            let completion = unsafe { scaler.scale_async(&device, producer) }.unwrap();
+            assert_eq!(scaler.slots.borrow().len(), 3);
+            // SAFETY: strict gating is enabled and no consumer commands are used.
+            let submitted = unsafe { completion.submit(&queue, vec![]) }.unwrap();
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submitted),
+                    timeout: None,
+                })
+                .unwrap();
+            scaler
+                .sequence
+                .set(scaler.sequence.get() + super::SURPLUS_IDLE_SUBMISSIONS);
             let producer = queue.submit([]);
             // SAFETY: readback has completed; the empty consumer below is
             // ordered after this scaling submission through its completion event.

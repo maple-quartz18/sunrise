@@ -7,6 +7,8 @@ use metal_rust::metal::PixelFormat;
 use metal_rust::metal_fx::FrameInterpolatorDescriptor;
 use metal_rust::metal4::CompilerDescriptor;
 
+const SURPLUS_IDLE_SUBMISSIONS: u64 = 120;
+
 /// Metal completion event used to gate one wgpu consumer submission.
 pub struct ConsumerWait(metal_rust::metal::SharedEvent);
 
@@ -61,7 +63,7 @@ pub struct Interpolator {
     motion_scale_override: Option<[f32; 2]>,
     // Slots are dropped before the queue and keep submitted resources alive.
     slots: Vec<InterpolationSlot>,
-    next_slot: usize,
+    sequence: u64,
     effect: metal_rust::metal4_fx::FrameInterpolator,
     device: metal_rust::Device,
     wgpu_device: wgpu::Device,
@@ -79,6 +81,7 @@ struct InterpolationSlot {
     pending: Option<PendingInterpolation>,
     allocator: metal_rust::metal4::CommandAllocator,
     residency: metal_rust::metal::ResidencySet,
+    last_used: u64,
 }
 
 impl InterpolationSlot {
@@ -96,6 +99,7 @@ impl InterpolationSlot {
             pending: None,
             allocator,
             residency,
+            last_used: 0,
         })
     }
 
@@ -260,7 +264,7 @@ impl Interpolator {
             wgpu_device: device.clone(),
             queue,
             slots,
-            next_slot: 0,
+            sequence: 0,
             poisoned: false,
             history_frames: 0,
             input_size,
@@ -450,9 +454,16 @@ impl Interpolator {
         {
             super::validate_native_texture(texture, self.required_usage[index], label, index == 4)?;
         }
-        // Release surplus slots once their GPU work is complete, so a temporary
-        // burst does not permanently retain its allocators and residency sets.
-        while self.slots.len() > 2 && self.slots.last().expect("slot exists").available()? {
+        // Keep burst capacity briefly so a steady three-frame pipeline doesn't
+        // repeatedly recreate its allocator and residency set.
+        self.sequence = self.sequence.wrapping_add(1);
+        while self.slots.len() > 2
+            && self
+                .sequence
+                .wrapping_sub(self.slots.last().expect("slot exists").last_used)
+                >= SURPLUS_IDLE_SUBMISSIONS
+            && self.slots.last().expect("slot exists").available()?
+        {
             let mut slot = self.slots.pop().expect("slot exists");
             if let Some(previous) = slot.pending.take() {
                 self.poisoned = true;
@@ -463,12 +474,10 @@ impl Interpolator {
                 .remove_residency_set(&slot.residency)
                 .map_err(err)?;
         }
-        self.next_slot %= self.slots.len();
         // The allocator and residency set cannot be reused until the preceding
         // submission completes. A dropped interpolator waits in Pending's Drop.
         let mut slot_index = None;
-        for offset in 0..self.slots.len() {
-            let candidate = (self.next_slot + offset) % self.slots.len();
+        for candidate in 0..self.slots.len() {
             if self.slots[candidate].available()? {
                 slot_index = Some(candidate);
                 break;
@@ -484,8 +493,8 @@ impl Interpolator {
                 self.slots.len() - 1
             }
         };
-        self.next_slot = (slot_index + 1) % self.slots.len();
         let slot = &mut self.slots[slot_index];
+        slot.last_used = self.sequence;
         if let Some(previous) = slot.pending.take() {
             self.poisoned = true;
             previous.wait()?;
@@ -1168,6 +1177,14 @@ mod tests {
                 index == 2,
                 "history reset must restart both warm-up frames"
             );
+            if index == 0 {
+                assert_eq!(
+                    fx.slots.len(),
+                    3,
+                    "recent burst capacity should be retained"
+                );
+                fx.sequence += super::SURPLUS_IDLE_SUBMISSIONS;
+            }
         }
         assert_eq!(
             fx.slots.len(),
