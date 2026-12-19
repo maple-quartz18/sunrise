@@ -530,3 +530,22 @@ fn scatter_block(block: u32, lane: u32, phase: u32) {
 fn scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     scatter_block(group.y * ROW + group.x, lane, 0u);
 }
+
+// Backends without GPU-written draw counts still execute the compacted prefix
+// with a fixed number of indirect draws. Clear its unused tail so an older
+// frame's arguments cannot replay draws that culling removed this frame.
+@compute @workgroup_size(256)
+fn pad_draws(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let page = group.x;
+    let slot = group.y * 256u + lane;
+    let r = region(page);
+    if slot >= r.y || slot < atomicLoad(&counts[page_count(page, 0u)]) {
+        return;
+    }
+    let d = (r.x + slot) * 5u;
+    draws[d] = 0u;
+    draws[d + 1u] = 0u;
+    draws[d + 2u] = 0u;
+    draws[d + 3u] = 0u;
+    draws[d + 4u] = 0u;
+}
