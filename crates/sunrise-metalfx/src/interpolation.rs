@@ -29,32 +29,29 @@ impl ConsumerWait {
         commands: Vec<wgpu::CommandBuffer>,
     ) -> Result<wgpu::SubmissionIndex, String> {
         let event = self.0;
+        let rollback = event.clone();
         // SAFETY: the caller guarantees device identity and consumer ordering;
         // wgpu holds its submission lock across staging and rollback.
-        let (index, success) = unsafe {
+        unsafe {
             queue.submit_with_hal_prepare(
                 commands,
-                |raw| {
+                Box::new(move |raw| {
                     let metal = raw
                         .as_any()
                         .downcast_ref::<wgpu::hal::metal::Queue>()
                         .expect("Metal queue required");
                     event.stage_wait(metal, 1);
-                },
-                |raw| {
+                }),
+                Box::new(move |raw| {
                     let metal = raw
                         .as_any()
                         .downcast_ref::<wgpu::hal::metal::Queue>()
                         .expect("Metal queue required");
-                    event.remove_wait(metal);
-                },
+                    rollback.remove_wait(metal);
+                }),
             )
-        };
-        if success {
-            Ok(index)
-        } else {
-            Err("wgpu consumer submission failed".into())
         }
+        .ok_or_else(|| "wgpu consumer submission failed".into())
     }
 }
 
@@ -196,8 +193,7 @@ impl Interpolator {
         let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
             return false;
         };
-        FrameInterpolatorDescriptor::supports_metal4_fx(&hal.metal_rust_facade_device())
-            .unwrap_or(false)
+        FrameInterpolatorDescriptor::supports_metal4_fx(&hal.metal_rust_device()).unwrap_or(false)
     }
 
     /// Create a full-resolution interpolator for linear HDR scene color, reverse-Z
@@ -235,7 +231,7 @@ impl Interpolator {
         // SAFETY: the guard borrows the active device only while obtaining a retained facade.
         let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("active wgpu device is not Metal")?;
-        let native = hal.metal_rust_facade_device();
+        let native = hal.metal_rust_device();
         let map = |error: metal_rust::Error| error.to_string();
         if !FrameInterpolatorDescriptor::supports_metal4_fx(&native).map_err(map)? {
             return Err("Metal 4 frame interpolation is unavailable on this device".into());
@@ -384,8 +380,13 @@ impl Interpolator {
         }
         // An asynchronous call must never silently wait for the producer on
         // the CPU. The synchronous API can still use that fallback.
-        let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
-            .and_then(|fence| fence.metal_rust_submission_event());
+        let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }.and_then(
+            |fence| {
+                fence
+                    .metal_rust_shared_event()
+                    .map(|event| event.as_event())
+            },
+        );
         let producer_wait = if let Some(event) = event {
             Some((event, submission.hal_fence_value()))
         } else if completion.is_some() {
@@ -1069,8 +1070,13 @@ mod tests {
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut fx = Interpolator::new(&device, [128, 128]).unwrap();
         // SAFETY: this only reads and retains the device's submission event.
-        let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
-            .and_then(|fence| fence.metal_rust_submission_event());
+        let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }.and_then(
+            |fence| {
+                fence
+                    .metal_rust_shared_event()
+                    .map(|event| event.as_event())
+            },
+        );
         assert!(
             event.is_some(),
             "this test requires the native shared submission fence"

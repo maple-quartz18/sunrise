@@ -149,6 +149,7 @@ impl DynamicEntity {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             uploads.texture(encoder, texture.as_image_copy(), width, height, &pixels);
             let view = texture.create_view(&Default::default());

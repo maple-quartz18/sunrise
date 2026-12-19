@@ -55,7 +55,7 @@ struct Thread {
 
 /// What the submit thread sent back, once it is taken in by [`Queue::wait`].
 struct Landing {
-    done: mpsc::Receiver<wgpu::SubmissionIndex>,
+    done: mpsc::Receiver<Option<wgpu::SubmissionIndex>>,
     landed: Option<wgpu::SubmissionIndex>,
 }
 
@@ -102,17 +102,31 @@ impl Queue {
                         // SAFETY: the render thread created this token for the
                         // same device and encoded these commands after strict
                         // Metal event synchronization was enabled.
-                        unsafe { wait.submit(&queue, commands) }
-                            .expect("Sunrise renderer: MetalFX consumer submission failed")
+                        match unsafe { wait.submit(&queue, commands) } {
+                            Ok(index) => Some(index),
+                            Err(error) => {
+                                log::error!(
+                                    "Sunrise renderer: MetalFX consumer submission failed: {error}"
+                                );
+                                None
+                            }
+                        }
                     } else {
                         queue.submit(commands)
                     };
                     #[cfg(not(target_os = "macos"))]
                     let submission = queue.submit(commands);
+                    if submission.is_none() {
+                        if let Some(lost) = &job.lost {
+                            lost.store(true, Ordering::Relaxed);
+                        }
+                    }
                     let lost = || {
-                        job.lost
-                            .as_ref()
-                            .is_some_and(|lost| lost.load(Ordering::Relaxed))
+                        submission.is_none()
+                            || job
+                                .lost
+                                .as_ref()
+                                .is_some_and(|lost| lost.load(Ordering::Relaxed))
                     };
                     if !lost()
                         && let Some(after) = job.after
@@ -183,7 +197,7 @@ impl Queue {
                 .done
                 .recv()
                 .expect("Sunrise renderer: the submit thread stopped");
-            l.landed = Some(submission);
+            l.landed = submission;
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.waited.fetch_add(nanos, Ordering::Relaxed);
         }

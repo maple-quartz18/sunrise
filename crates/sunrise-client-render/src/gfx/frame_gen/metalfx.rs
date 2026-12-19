@@ -105,6 +105,7 @@ impl Inputs {
                     wgpu::TextureUsages::empty()
                 },
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -124,6 +125,7 @@ impl Inputs {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -230,7 +232,9 @@ impl Inputs {
             label: Some("Frame after MetalFX interpolation"),
         });
         let before = std::mem::replace(encoder, next);
-        let submitted = queue.submit([before.finish()]);
+        let submitted = queue
+            .submit([before.finish()])
+            .ok_or("wgpu interpolation producer submission failed")?;
         // SAFETY: the producer submission includes all input writes and the
         // texture ordering pass; the completion event gates later consumers.
         let result = unsafe {

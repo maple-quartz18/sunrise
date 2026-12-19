@@ -163,6 +163,7 @@ pub fn resize_images(device: &wgpu::Device, images: &mut [PackImage], size: [u32
                     format: image.format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -364,6 +365,7 @@ pub fn stand_ins(
                             wgpu::TextureUsages::empty()
                         },
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             // New buffers start zeroed; one texel is at most 16 bytes.

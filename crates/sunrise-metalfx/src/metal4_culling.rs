@@ -29,7 +29,7 @@ pub fn is_available(device: &wgpu::Device) -> bool {
     let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
         return false;
     };
-    let metal = hal.metal_rust_facade_device();
+    let metal = hal.metal_rust_device();
     let probe = || -> Result<(), metal_rust::Error> {
         use metal_rust::metal::{PixelFormat, TextureDescriptor, TextureUsage};
         use metal_rust::metal4::RenderPassDescriptor;
@@ -160,7 +160,7 @@ pub unsafe fn render_bindings(
         unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal device unavailable")?;
     let hal_pipeline = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }
         .ok_or("Metal render pipeline unavailable")?;
-    let metal = hal_device.metal_rust_facade_device();
+    let metal = hal_device.metal_rust_device();
     let packed_slot = hal_pipeline.interop_resource_buffer_slot(stage);
     let mut resources = Vec::new();
     let mut buffer_bindings = Vec::new();
@@ -441,11 +441,17 @@ pub unsafe fn execute_after_wgpu(
         return Err("wgpu queue belongs to a different logical device".into());
     }
     crate::native_pending::enable(queue)?;
-    let submission = queue.submit([producer]);
+    let submission = queue
+        .submit([producer])
+        .ok_or("wgpu producer submission failed")?;
     // Use wgpu's own fence and exact submission value: unlike queue-wide
     // staged events, these cannot be consumed by a concurrent submission.
-    let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
-        .and_then(|fence| fence.metal_rust_submission_event());
+    let event =
+        unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }.and_then(|fence| {
+            fence
+                .metal_rust_shared_event()
+                .map(|event| event.as_event())
+        });
     let event_wait = if let Some(event) = event {
         Some((event, submission.hal_fence_value()))
     } else {
@@ -528,7 +534,7 @@ unsafe fn execute_with_wait(
     // SAFETY: the caller ensures every resource belongs to this live device.
     let hal_device =
         unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal device unavailable")?;
-    let metal = hal_device.metal_rust_facade_device();
+    let metal = hal_device.metal_rust_device();
     let mut native_buffers = Vec::with_capacity(buffers.len());
     for buffer in buffers {
         // SAFETY: the caller keeps the resource live and orders its GPU accesses.
@@ -555,7 +561,8 @@ unsafe fn execute_with_wait(
         if !hal_device.interop_owns_compute_pipeline(&hal) {
             return Err("compute pipeline belongs to a different Metal device".into());
         }
-        let pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal) };
+        let pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal) }
+            .ok_or("compute pipeline belongs to another Metal device")?;
         let (size_slot, sized_bindings) = hal
             .interop_buffer_sizes()
             .ok_or("missing size-table slot")?;
@@ -721,7 +728,7 @@ mod tests {
         // SAFETY: these guards only retain the device and stage an event on
         // this test's private queue; no other thread submits to it.
         let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-        let metal = hal_device.metal_rust_facade_device();
+        let metal = hal_device.metal_rust_device();
         let producer_event = metal.new_shared_event().unwrap();
         let completed_event = metal.new_shared_event().unwrap();
         let native_queue = metal.new_mtl4_command_queue().unwrap();

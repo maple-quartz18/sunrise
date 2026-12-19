@@ -1347,8 +1347,7 @@ fn wrap_fragment_for_hdr_mark(source: &naga::Module, tier_location: u32) -> Opti
     let inv_t_f = f.expressions.append(
         E::As {
             expr: inv_t_u,
-            kind: naga::ScalarKind::Float,
-            convert: Some(4),
+            target: naga::Scalar::F32,
         },
         span,
     );

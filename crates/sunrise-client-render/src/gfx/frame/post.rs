@@ -483,7 +483,10 @@ impl Renderer {
                     self.section_uploads.finish(&encoder);
                     self.section_copy_bytes = 0;
                     prior.push(encoder.finish());
-                    let submitted = self.queue.submit(std::mem::take(&mut prior));
+                    let submitted = self
+                        .queue
+                        .submit(std::mem::take(&mut prior))
+                        .ok_or("wgpu spatial producer submission failed")?;
                     let (group, completion) =
                         self.world_post
                             .encode_spatial(&self.device, &self.queue, submitted)?;

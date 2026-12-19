@@ -77,7 +77,7 @@ pub fn icb_is_available(device: &wgpu::Device) -> bool {
     let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
         return false;
     };
-    let metal = hal.metal_rust_facade_device();
+    let metal = hal.metal_rust_device();
     let probe = || -> Result<(), String> {
         let err = |error: metal_rust::Error| format!("{error:?}");
         let _pipeline = icb_encoder(device, &metal)?;
@@ -137,9 +137,15 @@ pub unsafe fn draw_after_wgpu(
         return Err("unsupported terrain attachments".into());
     }
     crate::native_pending::enable(queue)?;
-    let submission = queue.submit([producer]);
-    let event = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
-        .and_then(|fence| fence.metal_rust_submission_event());
+    let submission = queue
+        .submit([producer])
+        .ok_or("wgpu producer submission failed")?;
+    let event =
+        unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }.and_then(|fence| {
+            fence
+                .metal_rust_shared_event()
+                .map(|event| event.as_event())
+        });
     let event_wait = if let Some(event) = event {
         Some((event, submission.hal_fence_value()))
     } else {
@@ -154,7 +160,7 @@ pub unsafe fn draw_after_wgpu(
     let producer_done = timing.map(|_| std::time::Instant::now());
     let hal_device =
         unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal device unavailable")?;
-    let metal = hal_device.metal_rust_facade_device();
+    let metal = hal_device.metal_rust_device();
     let color_native = {
         let view = unsafe { color.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal color view unavailable")?;
@@ -190,7 +196,8 @@ pub unsafe fn draw_after_wgpu(
     for pipeline in pipelines {
         let hal = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal render pipeline unavailable")?;
-        let native = unsafe { hal_device.metal_rust_render_pipeline(&hal) };
+        let native = unsafe { hal_device.metal_rust_render_pipeline(&hal) }
+            .ok_or("render pipeline belongs to another Metal device")?;
         let state = unsafe { hal_device.metal_rust_render_state(&hal) }
             .ok_or("unsupported render state")?;
         let vertex_slots = [
@@ -227,9 +234,11 @@ pub unsafe fn draw_after_wgpu(
             let fragment_is_shared = if let Some(page_group) = page.group {
                 let guard = unsafe { page_group.as_hal::<wgpu::hal::api::Metal>() }
                     .ok_or("Metal page bind group unavailable")?;
-                unsafe { guard.interop_render_resources(wgpu::naga::ShaderStage::Fragment) }
-                    .ok_or("unsupported page bind group")?
-                    .is_empty()
+                unsafe {
+                    hal_device.metal_rust_render_bindings(&guard, wgpu::naga::ShaderStage::Fragment)
+                }
+                .ok_or("unsupported page bind group")?
+                .is_empty()
             } else {
                 true
             };

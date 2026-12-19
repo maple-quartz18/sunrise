@@ -584,6 +584,7 @@ impl Post {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             // COPY_SRC: a native pack's material stage reads copies of them (`opaque_depth`,

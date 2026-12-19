@@ -1561,6 +1561,7 @@ impl PostEffects {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             texture.as_image_copy(),
@@ -1600,6 +1601,7 @@ impl PostEffects {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         (texture, view)
@@ -1855,6 +1857,7 @@ impl PostEffects {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             self.gl_depth_target = Some((texture, view));
@@ -1942,6 +1945,7 @@ impl PostEffects {
                             usage: wgpu::TextureUsages::TEXTURE_BINDING
                                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         });
                         let view = texture.create_view(&Default::default());
                         (texture, view)

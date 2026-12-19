@@ -47,8 +47,9 @@ pub enum ImportTextureError {
 ///
 /// - Call this on a thread on which `metal_device` and `source` satisfy Metal-Rust's thread-bound
 ///   contracts. Do not move either wrapper across threads.
-/// - The texture must be initialized before wgpu reads it, and `initial_state` must describe its
-///   actual state when imported.
+/// - `initial_state` must describe the actual state when imported. Set
+///   `contents_initialized` only if every subresource already has defined contents;
+///   otherwise wgpu must initialize it before reads.
 /// - The texture must be a base Metal texture, not a texture view. Its storage allocation and
 ///   mip layout must match the metadata this function reads from it.
 /// - `usage` and `view_formats` must be valid for the texture and the wgpu device. Do not import
@@ -70,6 +71,7 @@ pub unsafe fn import_texture_2d(
     usage: wgpu::TextureUsages,
     view_formats: &[wgpu::TextureFormat],
     initial_state: wgpu::wgt::TextureUses,
+    contents_initialized: bool,
 ) -> Result<wgpu::Texture, ImportTextureError> {
     if !matches!(source.texture_type(), Ok(metal_rust_ffi::TextureType::D2)) {
         return Err(ImportTextureError::UnsupportedTextureLayout);
@@ -162,6 +164,7 @@ pub unsafe fn import_texture_2d(
         format,
         usage,
         view_formats,
+        texture_binding_view_dimension: None,
     };
     let retained_texture = raw_source.retain();
     // SAFETY: the checks above derive and verify the texture type, dimensions, sample count, mip
@@ -190,6 +193,7 @@ pub unsafe fn import_texture_2d(
             hal_texture,
             &descriptor,
             initial_state,
+            contents_initialized,
         )
     })
 }
@@ -287,7 +291,7 @@ mod tests {
         let instance = wgpu::Instance::new(instance_descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .expect("Metal wgpu adapter");
-        let (device, _queue) =
+        let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).expect("wgpu device");
 
         // Exercise a real Metal 4 submission on the exact MTLDevice owned by wgpu-hal.
@@ -318,7 +322,7 @@ mod tests {
         );
         drop(hal_buffer);
 
-        let metal4_device = hal_device.metal_rust_facade_device();
+        let metal4_device = hal_device.metal_rust_device();
         let metal4_queue = metal4_device
             .new_mtl4_command_queue()
             .expect("Metal 4 command queue on wgpu device");
@@ -341,6 +345,7 @@ mod tests {
         let allocator = metal4_device
             .new_mtl4_command_allocator()
             .expect("Metal 4 command allocator");
+        let fence = metal4_device.new_fence().expect("Metal fence");
         let mut recording = metal4_device
             .new_mtl4_command_buffer()
             .expect("Metal 4 command buffer")
@@ -352,6 +357,14 @@ mod tests {
         compute
             .fill_buffer(&imported_buffer, 0..BUFFER_SIZE as usize, 0xA5)
             .expect("write into the live wgpu-owned Metal buffer");
+        compute
+            .update_fence(&fence, metal_rust::metal::Stages::StageBlit)
+            .expect("signal completion of the buffer fill");
+        compute.end().expect("end Metal 4 fill encoder");
+        let compute = recording.compute_encoder().expect("Metal 4 copy encoder");
+        compute
+            .wait_for_fence(&fence, metal_rust::metal::Stages::StageBlit)
+            .expect("wait for the buffer fill before copying");
         compute
             .copy_buffer(&imported_buffer, 0..BUFFER_SIZE as usize, &readback, 0)
             .expect("copy the wgpu buffer into shared readback memory");
@@ -374,24 +387,74 @@ mod tests {
         );
         drop(wgpu_buffer);
 
-        // SAFETY: this test creates the texture and both devices on the same thread. It imports
-        // the texture before any GPU access, uses its exact format and dimensions, and declares
-        // UNINITIALIZED because the test never reads the texture contents.
+        let pixels: Vec<u8> = (0..64).map(|i| (i * 3 + 7) as u8).collect();
+        metal_texture
+            .replace_region_2d(metal_rust_ffi::Region::new_2d(0, 0, 4, 4), 0, &pixels, 16)
+            .expect("initialize the entire shared texture before import");
+        // SAFETY: CPU initialization is complete; the devices share the same native device,
+        // and the initialized texture is not accessed externally until wgpu has finished.
         let imported = unsafe {
             import_texture_2d(
                 &device,
                 &metal_device,
                 &metal_texture,
                 Some("Metal-Rust interop smoke test"),
-                wgpu::TextureUsages::TEXTURE_BINDING,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 &[],
                 wgpu::wgt::TextureUses::UNINITIALIZED,
+                true,
             )
         }
         .expect("Metal texture import");
 
         assert_eq!(imported.width(), 4);
         assert_eq!(imported.height(), 4);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("imported Metal texture readback"),
+            size: 256 * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            imported.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(4),
+                },
+            },
+            imported.size(),
+        );
+        queue
+            .submit([encoder.finish()])
+            .expect("submit texture readback");
+        let (send, recv) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                send.send(result).unwrap();
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll readback");
+        recv.recv()
+            .expect("mapping callback")
+            .expect("map readback");
+        let mapped = readback.slice(..).get_mapped_range().expect("mapped bytes");
+        for row in 0..4 {
+            assert_eq!(
+                &mapped[row * 256..row * 256 + 16],
+                &pixels[row * 16..row * 16 + 16]
+            );
+        }
+        drop(mapped);
+        readback.unmap();
+        eprintln!(
+            "HARDWARE_PASS: initialized Metal texture survived import and wgpu pixel readback"
+        );
     }
 
     #[test]
@@ -410,7 +473,7 @@ mod tests {
         // SAFETY: the HAL guard stays alive while the borrowed device is used below.
         let hal_device =
             unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal HAL device");
-        let metal_device = hal_device.metal_rust_facade_device();
+        let metal_device = hal_device.metal_rust_device();
         let descriptor = metal_rust::metal_fx::SpatialScalerDescriptor::new()
             .expect("MetalFX spatial scaler descriptor");
         assert!(
@@ -475,6 +538,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // SAFETY: the source texture and device stay alive through the wrapper checks; no GPU
@@ -523,6 +587,7 @@ mod tests {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Metal 4 interop depth target"),
@@ -537,6 +602,7 @@ mod tests {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target_view = target.create_view(&Default::default());
         let depth_view = depth.create_view(&Default::default());
@@ -710,7 +776,7 @@ mod tests {
         // until Metal 4 completes, with no concurrent wgpu use of these resources.
         let hal_device =
             unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal HAL device");
-        let metal_device = hal_device.metal_rust_facade_device();
+        let metal_device = hal_device.metal_rust_device();
         // SAFETY: the render pipeline belongs to this device and stays live through submission.
         let hal_render = unsafe { wgpu_render_pipeline.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
         let vertex_slot = hal_render
@@ -746,9 +812,14 @@ mod tests {
             );
         }
         if packed_icb_test {
-            assert!(hal_render.interop_fragment_resource_buffer_slot().is_some());
+            assert!(
+                hal_render
+                    .interop_resource_buffer_slot(wgpu::naga::ShaderStage::Fragment)
+                    .is_some()
+            );
         }
-        let metal_pipeline = unsafe { hal_device.metal_rust_render_pipeline(&hal_render) };
+        let metal_pipeline = unsafe { hal_device.metal_rust_render_pipeline(&hal_render) }
+            .expect("same-device Metal pipeline");
         let metal_render_state = unsafe { hal_device.metal_rust_render_state(&hal_render) }
             .expect("import wgpu render state");
         assert!(metal_render_state.depth_stencil.is_some());
@@ -766,7 +837,8 @@ mod tests {
         let workgroup = hal_pipeline.interop_workgroup_size();
         let (sizes_slot, sizes_layout) = hal_pipeline.interop_buffer_sizes().expect("sizes slot");
         assert_eq!(sizes_layout.len(), 2);
-        let cull_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal_pipeline) };
+        let cull_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal_pipeline) }
+            .expect("same-device Metal pipeline");
         drop(hal_pipeline);
         let metal_target = metal_rust::Texture::from_ffi_texture(
             unsafe { retain_wgpu_metal_texture(&target) }.expect("retain wgpu render target"),
@@ -840,6 +912,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         wgpu_queue.write_buffer(&uniform, 0, &1_f32.to_ne_bytes().repeat(4));
         wgpu_queue.write_texture(
@@ -870,6 +943,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         wgpu_queue.write_texture(
             sampled2.as_image_copy(),
@@ -959,11 +1033,15 @@ mod tests {
         assert!(render_group.belongs_to_device(&device));
         // SAFETY: the guard keeps all bindings live and no GPU work runs during this inspection.
         let guard = unsafe { render_group.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-        let vertex =
-            unsafe { guard.interop_render_resources(wgpu::naga::ShaderStage::Vertex) }.unwrap();
-        let fragment =
-            unsafe { guard.interop_render_resources(wgpu::naga::ShaderStage::Fragment) }.unwrap();
-        use wgpu::hal::metal::InteropBindGroupResource as Binding;
+        let vertex = unsafe {
+            hal_device.metal_rust_render_bindings(&guard, wgpu::naga::ShaderStage::Vertex)
+        }
+        .unwrap();
+        let fragment = unsafe {
+            hal_device.metal_rust_render_bindings(&guard, wgpu::naga::ShaderStage::Fragment)
+        }
+        .unwrap();
+        use wgpu::hal::metal::MetalRustBindGroupResource as Binding;
         assert!(matches!(
             vertex.first(),
             Some(Binding::Buffer {
@@ -2155,8 +2233,9 @@ mod tests {
                 use metal_rust::metal4::ArgumentTableDescriptor;
                 // SAFETY: both HAL guards refer to objects owned by the same live wgpu device.
                 let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-                let metal_device = hal_device.metal_rust_facade_device();
-                let metal_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal) };
+                let metal_device = hal_device.metal_rust_device();
+                let metal_pipeline = unsafe { hal_device.metal_rust_compute_pipeline(&hal) }
+                    .expect("same-device Metal pipeline");
                 let lengths = [256_usize, 80, 20, 96, 64, 80, 16, 44, 4];
                 let buffers: Vec<_> = lengths
                     .iter()
@@ -2352,7 +2431,7 @@ mod tests {
             .collect();
         // SAFETY: the HAL objects are borrowed from this device and stay alive through submission.
         let hal_device = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-        let metal = hal_device.metal_rust_facade_device();
+        let metal = hal_device.metal_rust_device();
         let lengths = [256_usize, 80, 20, 96, 64, 80, 16, 44, 4];
         let buffers: Vec<_> = lengths
             .iter()
@@ -2393,7 +2472,8 @@ mod tests {
         for pipeline in &pipelines {
             // SAFETY: this pipeline is owned by the same live device and used with its compatible bindings.
             let hal = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-            let native = unsafe { hal_device.metal_rust_compute_pipeline(&hal) };
+            let native = unsafe { hal_device.metal_rust_compute_pipeline(&hal) }
+                .expect("same-device Metal pipeline");
             let slots: Vec<_> = (0..9)
                 .map(|i| hal.interop_buffer_slot(0, i).unwrap())
                 .collect();
@@ -2441,6 +2521,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // SAFETY: the wgpu texture remains alive until the submitted work completes.
         let target_native = metal_rust::Texture::from_ffi_texture(
@@ -2638,6 +2719,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let visibility_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Metal 4 mesh culling visibility"),
@@ -2654,7 +2736,7 @@ mod tests {
         // device. This test keeps their wgpu owners alive, and serializes access across queues.
         let hal_device =
             unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("wgpu Metal HAL device");
-        let metal_device = hal_device.metal_rust_facade_device();
+        let metal_device = hal_device.metal_rust_device();
         assert!(
             metal_device
                 .supports_family(GPUFamily::GPUFamilyApple9)

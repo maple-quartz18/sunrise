@@ -95,6 +95,7 @@ fn target(
             | wgpu::TextureUsages::RENDER_ATTACHMENT
             | usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     (texture, view)
@@ -116,6 +117,7 @@ pub fn stand_in(device: &wgpu::Device) -> wgpu::TextureView {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }

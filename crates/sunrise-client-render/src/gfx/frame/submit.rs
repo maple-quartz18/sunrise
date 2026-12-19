@@ -212,9 +212,34 @@ impl Renderer {
                 .map_err(|error| format!("MetalFX consumer: {error}"))?
         } else {
             crate::spans::time("submit", || self.queue.submit(commands))
+                .ok_or(super::in_flight::LOST)?
         };
         #[cfg(not(target_os = "macos"))]
-        let submission = crate::spans::time("submit", || self.queue.submit(commands));
+        let submission = crate::spans::time("submit", || self.queue.submit(commands))
+            .ok_or(super::in_flight::LOST)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::sync::{
+                OnceLock,
+                atomic::{AtomicUsize, Ordering},
+            };
+            static ENABLED: OnceLock<bool> = OnceLock::new();
+            static FRAMES: AtomicUsize = AtomicUsize::new(0);
+            if *ENABLED.get_or_init(|| std::env::var_os("SUNRISE_METAL4_TRACE").is_some()) {
+                let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+                if frame == 1 || frame % 120 == 0 {
+                    // SAFETY: the HAL guard only observes atomic counters on this live queue.
+                    if let Some(queue) = unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() } {
+                        eprintln!(
+                            "SUNRISE_METAL4_TRACE frame={frame} native_render={} native_compute={} native_transfer={}",
+                            queue.metal4_render_submissions(),
+                            queue.metal4_compute_submissions(),
+                            queue.metal4_transfer_submissions(),
+                        );
+                    }
+                }
+            }
+        }
         // The submission is often where a loss shows: no readbacks, screenshot or present
         // after it (the acquired surface texture is dropped undrawn).
         if self.device_lost() {

@@ -456,6 +456,7 @@ impl FrameGen {
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             let interpolation = interpolation::Interpolation::new(device, size);
@@ -803,7 +804,10 @@ impl super::Renderer {
                         label: Some("Frame generation spatial producer replacement"),
                     });
                 let producer = std::mem::replace(encoder, next);
-                let submitted = self.queue.submit([producer.finish()]);
+                let submitted = self
+                    .queue
+                    .submit([producer.finish()])
+                    .ok_or("wgpu spatial producer submission failed")?;
                 let (group, completion) =
                     self.world_post
                         .encode_spatial(&self.device, &self.queue, submitted)?;
@@ -912,6 +916,7 @@ fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
     })
 }
 

@@ -51,7 +51,7 @@ impl SpatialScaler {
         let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
             return false;
         };
-        let metal_device = hal_device.metal_rust_facade_device();
+        let metal_device = hal_device.metal_rust_device();
         metal_rust::SpatialScalerDescriptor::new()
             .is_ok_and(|descriptor| descriptor.supports_metal4_fx(&metal_device))
     }
@@ -96,6 +96,7 @@ impl SpatialScaler {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | storage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         let scaler = spatial4::Spatial4::new(device, input, &output)?;

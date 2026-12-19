@@ -271,6 +271,7 @@ pub(crate) fn create_rgba_texture(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     upload_rgba_texture(queue, &texture, size, rgba);
     let view = texture.create_view(&Default::default());

@@ -7,9 +7,9 @@ rust-version.workspace = true
 description = "One GLSL program and a description of its inputs as validated naga modules"
 
 [dependencies]
-naga = { version = "30.0.1", features = ["glsl-in"] }
+naga = { version = "31.0.0", features = ["glsl-in"] }
 # `ShaderStages`, the stages that read a binding: the type wgpu takes for a layout entry.
-wgpu-types = "30.0.1"
+wgpu-types = "31.0.0"
 
 [lints]
 workspace = true

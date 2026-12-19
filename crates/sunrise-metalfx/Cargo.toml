@@ -8,9 +8,9 @@ publish = false
 description = "Safe MetalFX spatial scaling bridge for Sunrise's wgpu Metal renderer"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }
-metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "897b5b3e3244a091653e4f9b4759c08fd0ccf77a" }
-metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "897b5b3e3244a091653e4f9b4759c08fd0ccf77a" }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "metal", "metal-rust", "wgsl"] }
+metal-rust-ffi = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "f204a87b7b8fe1a4187688ab8fef8ee6d9be70c7" }
+metal-rust = { git = "https://github.com/maple-quartz18/Metal-Rust", rev = "f204a87b7b8fe1a4187688ab8fef8ee6d9be70c7" }
 
 
 [lints]
@@ -18,4 +18,4 @@ workspace = true
 
 [dev-dependencies]
 pollster = "0.4"
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "metal", "metal-rust", "wgsl"] }

@@ -61,7 +61,7 @@ impl Spatial4 {
         // SAFETY: HAL guards are used only to retain objects owned by this device.
         let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal device unavailable")?;
-        let native = hal.metal_rust_facade_device();
+        let native = hal.metal_rust_device();
         let input_view = input.create_view(&Default::default());
         let output_view = output.create_view(&Default::default());
         let input = {
@@ -199,7 +199,11 @@ impl Spatial4 {
             previous.wait().map_err(err)?;
         }
         let fence = unsafe { device.submission_fence_as_hal::<wgpu::hal::api::Metal>() }
-            .and_then(|fence| fence.metal_rust_submission_event())
+            .and_then(|fence| {
+                fence
+                    .metal_rust_shared_event()
+                    .map(|event| event.as_event())
+            })
             .ok_or("Metal submission event unavailable")?;
         let completion = self.device.new_shared_event().map_err(err)?;
         slot.allocator.reset_safe().map_err(err)?;
