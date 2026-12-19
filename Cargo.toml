@@ -118,11 +118,11 @@ large_enum_variant = "allow"
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
 # Experimental Metal 4 integration; pin all workspace crates to the same revision.
-wgpu = { git = "https://github.com/maple-quartz18/wgpu", rev = "28a48a331c8e0b19304e7f143ec1ecaac7c9c982" }
-wgpu-core = { git = "https://github.com/maple-quartz18/wgpu", rev = "28a48a331c8e0b19304e7f143ec1ecaac7c9c982" }
-wgpu-hal = { git = "https://github.com/maple-quartz18/wgpu", rev = "28a48a331c8e0b19304e7f143ec1ecaac7c9c982" }
-wgpu-types = { git = "https://github.com/maple-quartz18/wgpu", rev = "28a48a331c8e0b19304e7f143ec1ecaac7c9c982" }
-naga = { git = "https://github.com/maple-quartz18/wgpu", rev = "28a48a331c8e0b19304e7f143ec1ecaac7c9c982" }
+wgpu = { git = "https://github.com/maple-quartz18/wgpu", rev = "80345dfe3bbc5c384c99a881b48dee5c562186f3" }
+wgpu-core = { git = "https://github.com/maple-quartz18/wgpu", rev = "80345dfe3bbc5c384c99a881b48dee5c562186f3" }
+wgpu-hal = { git = "https://github.com/maple-quartz18/wgpu", rev = "80345dfe3bbc5c384c99a881b48dee5c562186f3" }
+wgpu-types = { git = "https://github.com/maple-quartz18/wgpu", rev = "80345dfe3bbc5c384c99a881b48dee5c562186f3" }
+naga = { git = "https://github.com/maple-quartz18/wgpu", rev = "80345dfe3bbc5c384c99a881b48dee5c562186f3" }
 # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
 # game died before main on CPUs without it (Core 2, #7264; THIRD_PARTY_NOTICES.md). Drop this and
 # the folder once a libmimalloc-sys release has microsoft/mimalloc#1291's fix.
