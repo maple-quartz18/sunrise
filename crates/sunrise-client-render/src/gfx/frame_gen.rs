@@ -95,7 +95,7 @@ pub struct FrameGen {
 struct Gpu {
     size: [u32; 2],
     format: wgpu::TextureFormat,
-    flow: optical_flow::OpticalFlow,
+    flow: Option<optical_flow::OpticalFlow>,
     interpolation: interpolation::Interpolation,
     /// This frame's world at the screen's size, and bindings that copy it or the
     /// interpolation's output (`Post::finish_with`).
@@ -336,7 +336,7 @@ impl FrameGen {
             self.gpu = Some(Gpu {
                 size,
                 format,
-                flow: optical_flow::OpticalFlow::new(device, size),
+                flow: None,
                 world_group: post.bind(device, &world),
                 output_group: post.bind(device, interpolation.output()),
                 interpolation,
@@ -380,7 +380,9 @@ impl FrameGen {
         peak: Option<f32>,
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
-        let reset = gpu.reset || camera.reproject.is_none();
+        let reset = gpu.reset
+            || camera.reproject.is_none()
+            || (!self.metal_requested && gpu.flow.is_none());
         let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
         let motion = self
             .motion
@@ -395,8 +397,11 @@ impl FrameGen {
             reproject * camera.view_proj,
         );
         let object_motion = motion.draw(device, encoder, &camera.depth);
-        if !self.metal_requested {
+        if self.metal_requested {
+            gpu.flow = None;
+        } else {
             gpu.flow
+                .get_or_insert_with(|| optical_flow::OpticalFlow::new(device, gpu.size))
                 .dispatch(device, queue, encoder, &gpu.world, peak, reset);
         }
         gpu.interpolation.dispatch(
@@ -414,8 +419,10 @@ impl FrameGen {
                 far: camera.far,
                 fov_y: camera.fov_y,
                 reset,
-                flow_vectors: gpu.flow.vectors(),
-                scene_change: gpu.flow.scene_change(),
+                optical_flow: gpu
+                    .flow
+                    .as_ref()
+                    .map(|flow| (flow.vectors(), flow.scene_change())),
             },
             self.metal_requested,
         );

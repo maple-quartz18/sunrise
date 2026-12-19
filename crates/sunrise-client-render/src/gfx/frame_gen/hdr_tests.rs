@@ -340,6 +340,7 @@ fn switching_backends_allocates_only_the_needed_fsr_resources() {
     let pixels = light([0, 0]);
     run.fg.metal_requested = true;
     run.frame(&pixels, &view);
+    assert!(run.fg.gpu.as_ref().unwrap().flow.is_none());
     assert!(
         !run.fg
             .gpu
@@ -352,6 +353,7 @@ fn switching_backends_allocates_only_the_needed_fsr_resources() {
     run.fg.stop();
     run.fg.metal_requested = false;
     run.frame(&pixels, &view);
+    assert!(run.fg.gpu.as_ref().unwrap().flow.is_some());
     assert!(
         run.fg
             .gpu
@@ -364,6 +366,7 @@ fn switching_backends_allocates_only_the_needed_fsr_resources() {
     run.fg.stop();
     run.fg.metal_requested = true;
     run.frame(&pixels, &view);
+    assert!(run.fg.gpu.as_ref().unwrap().flow.is_none());
     assert!(
         !run.fg
             .gpu

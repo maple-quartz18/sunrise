@@ -67,8 +67,8 @@ pub struct Inputs<'a> {
     pub reset: bool,
     /// The optical flow from the previous frame's `color` to this one's
     /// (`OpticalFlow::vectors`, `scene_change`).
-    pub flow_vectors: &'a wgpu::TextureView,
-    pub scene_change: &'a wgpu::Buffer,
+    /// Absent when only preparing depth and motion for MetalFX.
+    pub optical_flow: Option<(&'a wgpu::TextureView, &'a wgpu::Buffer)>,
 }
 
 /// `interpolation.wgsl`'s `Params`.
@@ -496,6 +496,7 @@ impl Interpolation {
         let fsr = r.fsr.as_ref().expect("FSR resources made above");
         let previous_texture = self.previous.as_ref().expect("FSR history made above");
         let previous = previous_texture.create_view(&Default::default());
+        let (flow_vectors, scene_change) = inputs.optical_flow.expect("FSR optical flow required");
         encoder.clear_buffer(&fsr.rec_prev_depth, 0, None);
         let prepare = groups(
             &p.prepare,
@@ -538,7 +539,7 @@ impl Interpolation {
             &p.setup,
             &[
                 (0, params()),
-                (22, whole(inputs.scene_change)),
+                (22, whole(scene_change)),
                 (23, whole(&self.counters)),
             ],
         );
@@ -584,7 +585,7 @@ impl Interpolation {
             .collect();
         let mut entries = vec![
             (0, params()),
-            (21, view(inputs.flow_vectors)),
+            (21, view(flow_vectors)),
             (17, whole(&fsr.of_x)),
             (18, whole(&fsr.of_y)),
         ];
@@ -862,8 +863,7 @@ mod tests {
                     far: 512.0,
                     fov_y: 1.2,
                     reset: i == 0,
-                    flow_vectors: flow.vectors(),
-                    scene_change: flow.scene_change(),
+                    optical_flow: Some((flow.vectors(), flow.scene_change())),
                 },
                 false,
             );
