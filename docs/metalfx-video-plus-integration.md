@@ -1,65 +1,101 @@
-# MetalFX Spatial in Video+
+# MetalFX in Video+
 
-Video+'s upscaling selector now has a `MetalFX Spatial (2x)` choice. It renders the
-world at half the output width and height, runs Apple's `MTLFXSpatialScaler`, and
-composites the result before Sunrise draws the hand, world views, and HUD. Selecting
-the mode disables TAA for that frame; the existing antialiasing option still controls
-the final FXAA pass.
+Video+ offers MetalFX spatial scaling and frame interpolation on a supported active
+Metal device. The spatial option renders the world at half the output width and height
+and composites the scaled result before the hand, world views and HUD. The frame
+interpolation option uses Sunrise's existing frame-generation targets and presenter.
+These are independent choices and can run together.
 
-## Frame and command-buffer flow
+The player-facing choices are gated by the active device's Metal 4 MetalFX capability;
+spatial scaling also checks the frame format and creates a scaler for the actual
+textures. Descriptor and allocation failures are logged; a saved selection represents
+a request and by itself does not prove the effect is running. MetalFX spatial scaling does
+not use temporal history; the separate TAA path remains available. Shader packs that
+own final world composition do not use the standard spatial post path.
+
+## Frame and command-queue flow
 
 ```text
-Sunrise world passes (wgpu)
+wgpu world rendering + output ordering pass
+    ↓ wgpu submission-fence event
+MTL4FXSpatialScaler on a Metal 4 queue, when selected
+    ↓ Metal shared event
+wgpu spatial composite and frame-generation input preparation
+    ↓ wgpu submission-fence event
+MTL4FXFrameInterpolator on a Metal 4 queue, when selected
+    ↓ Metal shared event
+wgpu generated-frame composite, overlay and HDR output
     ↓
-low-resolution world color target
-    ↓
-MTLFXSpatialScaler (a fresh native encoder from wgpu's Metal HAL)
-    ↓
-full-resolution composite (wgpu, next command buffer on the same queue)
-    ↓
-hand / overlays / HUD → present
+existing presenter: generated frame, then real frame
 ```
 
-wgpu forbids mixing its safe command-recording API with `CommandEncoder::as_hal_mut`
-on one encoder, and the raw encoder must not contain queued safe commands. Sunrise
-therefore records the world and a one-time output clear, closes that wgpu encoder,
-encodes MetalFX into a fresh raw-HAL encoder, then records the composite in another
-fresh wgpu encoder. The command buffers are submitted together, in order, to the
-renderer’s existing wgpu queue. This keeps MetalFX between the low-resolution world
-draw and the full-resolution composite without CPU waits or a second Metal queue.
+The Metal 4 effects use the same native Metal device and retained textures as the
+wgpu renderer. They have their own Metal 4 command queues: this is an explicit
+cross-queue integration, not a claim that all wgpu rendering commands use Metal 4.
+The wgpu submission fence gates each effect's producer inputs. Its completion event
+is registered under the wgpu submission lock and gates the corresponding consumer
+command buffers. Texture initialization and per-frame ordering passes keep wgpu's
+resource tracker aware of reuse; Metal-Rust retains native resources through the GPU
+work. Two allocator slots allow up to two native submissions in flight, with bounded waiting
+when neither slot is available.
 
-The output texture is cleared once when its allocation is first used. That tells wgpu's
-initialization tracker the texture is initialized; MetalFX overwrites it in the next
-command buffer before the composite reads it. Recreated targets get a new output and
-are initialized on their first frame. The bridge retains the wgpu input and output
-allocations for the scaler's lifetime.
+The interpolator receives full-size scene colors, render-size reversed-Z depth, and
+render-size motion vectors converted from Sunrise's previous-minus-current UV
+vectors to pixels. The vectors include tracked entity motion where available and
+camera reprojection elsewhere. The input color is the non-jittered post-processed
+world; the interpolator's jitter offsets are zero. `deltaTime` is the elapsed time
+between render starts, independently of the presenter's smoothed pacing interval.
+A gap over 250 ms resets interpolation history. Other history resets include mode
+changes, resize, scene reset and large camera teleports. These inputs do not yet
+constitute a claim of complete motion coverage for every particle, shader-pack effect
+or animated surface.
 
-## Support and fallback
+The presenter has its own thread and reuses frame textures. For a ready generated
+frame it submits and presents the generated image followed by the real image. Hand
+and HUD overlays are handled by Sunrise's existing paths. With
+`SUNRISE_FRAMEGEN_DEBUG=generated`, the HDR debug view binds the actual MetalFX
+output rather than the FSR output.
 
-The mode runs only when the active wgpu device is the Metal backend, the frame format
-is supported, and MetalFX's spatial descriptor reports support. Unsupported formats, descriptor
-configuration failures, allocation validation errors, or scaler creation failures
-fall back to the existing native-resolution/TAA path and are logged. If encoding fails
-for an individual frame, Sunrise composites the low-resolution world for that frame.
+## Validation and limits
 
-Spatial scaling does not use motion vectors or temporal history. The existing TAA
-path remains available separately. Metal 4FX is not used here: the scaler is
-`MTLFXSpatialScaler`, encoded into the `MTLCommandBuffer` owned by wgpu.
-The initial integration covers Sunrise's standard world post path. Shader packs that
-own final world composition and the existing frame-interpolation route retain their
-own post chains.
+- On Apple M6, Metal API Validation runs have exercised spatial scaling and
+  interpolation together, including HDR and SDR. A 120-presentation trace recorded
+  60 generated and 60 real frames alternating. Presentation counts alone do not
+  establish visual correctness or performance.
+- A controlled moving-pattern test compares the combined spatial/interpolation
+  output with a separately rendered midpoint. A replay of an existing Sunrise scene's
+  color, depth and motion inputs also checks that output differs from both endpoints
+  in moving regions. The recorded scene has no independently rendered midpoint, so
+  that replay alone is not proof of the motion's exact intermediate position.
+- Half-resolution motion tests cover horizontal and vertical movement. In the tested
+  pattern, the current input-pixel scale matched the midpoint scanline; an additional
+  factor of two displaced it. These results do not cover every scene or device.
+- No comparative frame-time, GPU-time or energy benchmark is claimed. Dynamic
+  objects, particles, transparency, shader packs, resize and HDR transitions need
+  broader in-game visual coverage.
+
+The manual hardware tests require an Apple Metal 4/MetalFX device. For example:
+
+```sh
+MTL_DEBUG_LAYER=1 cargo test -p sunrise-client-render --lib \
+  metalfx_spatial_and_interpolation_share_the_render_pipeline --locked -- --ignored --nocapture
+MTL_DEBUG_LAYER=1 cargo test -p sunrise-metalfx --lib \
+  interpolates_with_half_resolution_depth_and_motion --locked -- --ignored --nocapture
+```
+
+To replay an already recorded live fixture without writing a new capture, set
+`SUNRISE_METALFX_REPLAY_DIR` to its directory and run the ignored test
+`gfx::frame_gen::live_fixture_tests::metalfx_replays_live_scene_inputs`.
+The complete manual test inventory is in `tools/ci/ignored-tests/`.
 
 ## Implementation locations
 
-- `crates/sunrise-metalfx`: safe Sunrise bridge; unsafe wgpu HAL access is isolated here.
-- `third_party/wgpu-hal/src/metal/command.rs`: audited MetalFX encode into the active
-  wgpu-owned Metal command buffer.
-- `crates/sunrise-client-render/src/gfx/world_post.rs`: scaled target creation, scaler
-  lifetime, and final composite selection.
-- `crates/sunrise-client-render/src/gfx/frame/post.rs` and `gfx/frame/submit.rs`:
-  ordered command-buffer split and submission.
-- `extras/mods/video-plus/src/screen.rs`: player-facing setting.
-
-The code compiles through `sunrise-client-render`. Real-game pixels, Metal validation
-diagnostics, frame timing, and the selected setting's save/reload behavior still require
-the runtime GPU pass before marking this feature fully verified.
+- `crates/sunrise-metalfx`: Metal-Rust effect setup, native texture ownership,
+  Metal 4 submissions, motion conversion and completion events.
+- `third_party/wgpu-{hal,core}` and `third_party/wgpu`: Metal event gates and
+  submission-scoped preparation at the audited HAL boundary.
+- `crates/sunrise-client-render/src/gfx/world_post.rs` and `gfx/frame/`: world
+  scaling, composition and renderer submissions.
+- `crates/sunrise-client-render/src/gfx/frame_gen/`: input preparation, history,
+  interpolation and presentation.
+- `extras/mods/video-plus/src/screen.rs`: player-facing capability-gated choices.
