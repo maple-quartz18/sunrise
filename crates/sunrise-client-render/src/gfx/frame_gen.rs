@@ -268,18 +268,50 @@ impl FrameGen {
     }
 
     /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
-    /// (relative to `camera`); `None` on the first frame or after a large teleport.
+    /// (relative to `camera`); `None` on the first frame, a camera cut, or an
+    /// invalid projection, so interpolation starts a fresh history.
     pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
         // A jump of more than four chunks in one rendered frame is not useful
         // motion for interpolation. Seed a new history instead of blending two
         // unrelated locations. Ordinary high-speed movement stays continuous.
         const MAX_FRAME_TRAVEL: f64 = 64.0;
+        // A turn greater than 120 degrees in one frame is a camera cut, not
+        // useful temporal motion. Project two points along the view centre;
+        // their difference also works with perspective and orthographic views.
+        const MIN_VIEW_DIRECTION_DOT: f64 = -0.5;
         let current = view_proj.as_dmat4();
+        let determinant = current.determinant();
+        if !camera.is_finite()
+            || !current.is_finite()
+            || !determinant.is_finite()
+            || determinant == 0.0
+        {
+            self.previous = None;
+            return None;
+        }
+        let view_direction = |matrix: DMat4| {
+            let inverse = matrix.inverse();
+            let a = inverse.project_point3(DVec3::new(0.0, 0.0, 0.25));
+            let b = inverse.project_point3(DVec3::new(0.0, 0.0, 0.75));
+            let direction = (b - a).normalize_or_zero();
+            (direction.is_finite() && direction.length_squared() > 0.0).then_some(direction)
+        };
+        let Some(current_direction) = view_direction(current) else {
+            self.previous = None;
+            return None;
+        };
         let previous = self.previous.replace((current, camera));
         previous.and_then(|(p, pc)| {
             let distance = (camera - pc).length();
-            (distance.is_finite() && distance <= MAX_FRAME_TRAVEL)
-                .then(|| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+            let previous_direction = view_direction(p)?;
+            if !distance.is_finite()
+                || distance > MAX_FRAME_TRAVEL
+                || current_direction.dot(previous_direction) < MIN_VIEW_DIRECTION_DOT
+            {
+                return None;
+            }
+            let transform = super::world_post::reprojection(p, pc, current, camera).as_mat4();
+            transform.is_finite().then_some(transform)
         })
     }
 
@@ -993,6 +1025,25 @@ mod tests {
             fg.camera_motion(Mat4::IDENTITY, DVec3::new(201.0, 0.0, 0.0))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn camera_cut_and_invalid_projection_restart_interpolation_history() {
+        let mut fg = FrameGen::new();
+        let projection = Mat4::perspective_rh(1.2, 16.0 / 9.0, 0.05, 512.0);
+        assert!(fg.camera_motion(projection, DVec3::ZERO).is_none());
+        assert!(
+            fg.camera_motion(projection * Mat4::from_rotation_y(0.2), DVec3::ZERO)
+                .is_some()
+        );
+        let cut = projection * Mat4::from_rotation_y(std::f32::consts::PI);
+        assert!(fg.camera_motion(cut, DVec3::ZERO).is_none());
+        assert!(fg.camera_motion(cut, DVec3::ZERO).is_some());
+        assert!(fg.camera_motion(Mat4::ZERO, DVec3::ZERO).is_none());
+        assert!(fg.camera_motion(cut, DVec3::ZERO).is_none());
+        assert!(fg.camera_motion(cut, DVec3::ZERO).is_some());
+        assert!(fg.camera_motion(cut, DVec3::splat(f64::NAN)).is_none());
+        assert!(fg.camera_motion(cut, DVec3::ZERO).is_none());
     }
 
     #[test]
