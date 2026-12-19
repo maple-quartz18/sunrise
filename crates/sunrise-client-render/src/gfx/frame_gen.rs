@@ -75,6 +75,8 @@ fn interpolation_delta(
 pub struct FrameGen {
     pub on: bool,
     pub metal_requested: bool,
+    #[cfg(target_os = "macos")]
+    reported_async_submit: bool,
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
@@ -170,6 +172,8 @@ impl FrameGen {
         Self {
             on: false,
             metal_requested: false,
+            #[cfg(target_os = "macos")]
+            reported_async_submit: false,
             paused: false,
             refused: false,
             gpu: None,
@@ -209,8 +213,17 @@ impl FrameGen {
         #[cfg(target_os = "macos")]
         {
             self.metalfx = None;
+            self.reported_async_submit = false;
         }
         self.reset_history();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn report_async_submit(&mut self) {
+        if !self.reported_async_submit {
+            log::info!("Sunrise MetalFX frame interpolation: consumer handed to submit thread");
+            self.reported_async_submit = true;
+        }
     }
 
     /// Forget the prior scene without tearing down the presentation thread.

@@ -185,6 +185,11 @@ pub struct Frame<'a> {
 }
 
 impl Interpolator {
+    /// Whether the most recently submitted frame supplied macOS 27 camera matrices.
+    pub fn camera_matrices_active(&self) -> bool {
+        self.camera_matrices_active
+    }
+
     /// Whether the active wgpu device supports Metal 4 frame interpolation.
     pub fn supported(device: &wgpu::Device) -> bool {
         // SAFETY: the native facade retains the same Metal device while queried.

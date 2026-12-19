@@ -18,6 +18,7 @@ pub(super) struct Inputs {
     seeded: bool,
     output_initialized: bool,
     reported: bool,
+    reported_matrices: bool,
     #[cfg(test)]
     pub(super) generated: u64,
 }
@@ -70,6 +71,7 @@ impl Inputs {
             seeded: false,
             output_initialized: false,
             reported: false,
+            reported_matrices: false,
             #[cfg(test)]
             generated: 0,
         }
@@ -259,6 +261,10 @@ impl Inputs {
         let ready = match result {
             Ok((ready, completion)) => {
                 self.completion = Some(completion);
+                if effect.camera_matrices_active() && !self.reported_matrices {
+                    log::info!("Sunrise MetalFX frame interpolation: camera matrices active");
+                    self.reported_matrices = true;
+                }
                 ready
             }
             Err(error) => {

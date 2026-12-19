@@ -52,6 +52,9 @@ that submission does the worker hand the frame pair to the presentation thread.
 readback, error scopes, first-frame handling, or reconfiguration still submit on
 the render thread. Subsequent queue access can wait for an outstanding CPU-side
 submission; this is not a claim that the renderer never blocks.
+At runtime, the one-time `consumer handed to submit thread` and `camera matrices
+active` log messages identify those paths when they actually run. A matrix log
+does not by itself establish correct image quality or presentation timing.
 
 Before assigning textures, both effects check the actual native usage flags
 against the requirements reported by that effect. Output textures must also use

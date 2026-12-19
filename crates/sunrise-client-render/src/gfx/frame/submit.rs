@@ -158,6 +158,8 @@ impl Renderer {
                         }
                     }) as submit::AfterSubmit
                 });
+            #[cfg(target_os = "macos")]
+            let has_metalfx_wait = completion.is_some();
             let job = submit::Job {
                 prior,
                 encoder,
@@ -169,6 +171,10 @@ impl Renderer {
             };
             match self.queue.submit_later(job) {
                 Ok(()) => {
+                    #[cfg(target_os = "macos")]
+                    if defer_metalfx && has_metalfx_wait {
+                        self.frame_gen.report_async_submit();
+                    }
                     self.deferred = Some(offscreen);
                     // The frame's waits for the previous one on the submit thread.
                     self.last_wait += self.queue.take_waited();
