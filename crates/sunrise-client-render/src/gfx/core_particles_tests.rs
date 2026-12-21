@@ -169,6 +169,7 @@ fn frame(
 fn draw(device: &wgpu::Device, queue: &wgpu::Queue, particles: &CoreParticles) -> Vec<u8> {
     let target = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,

@@ -98,6 +98,7 @@ fn render(scene: Scene<'_>) -> Option<Vec<[f32; 4]>> {
     };
     let texture = |width, format, usage, data: Option<&[u8]>| {
         let descriptor = wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: size(width),
             mip_level_count: 1,

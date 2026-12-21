@@ -115,6 +115,15 @@ It runs only in frames drawn flat (Metal past `flat::MIN_SECTIONS` sections in v
 
 ## Benchmark
 
+### Capturing a live MetalFX frame-generation fixture
+
+For a diagnostic capture on macOS, set `SUNRISE_METALFX_FIXTURE_DIR` when launching Sunrise.
+The renderer writes two live frames (color, dilated depth, motion vectors and Sunrise's generated
+frame) plus camera metadata to that directory. It waits for GPU readback after each captured
+submission, so use it for fixture collection only; do not use capture runs for frame-pacing or
+performance measurements. With the variable unset, the capture path does not allocate readback
+buffers or change the normal rendering path.
+
 `tools/graphics_bench.py` opens a fresh creative world (seed 1234) on a virtual screen and flies the camera along four fixed 192-block paths, over a village, a forest, the ocean and a mountain, at render distances 8, 16 and 32, one game per distance. Each flight takes 12 seconds and reports average FPS, 1% lows, frame-time percentiles, CPU time per frame (frame time minus waits for the GPU, the display and the limiter), the split of that CPU time (world update, ticks, frame preparation, renderer) for all frames and for the slowest 1%, and GPU time per frame from timestamp queries.
 
 ```sh

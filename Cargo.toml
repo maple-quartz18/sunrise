@@ -37,6 +37,7 @@ members = [
     "crates/sunrise-client-input",
     "crates/sunrise-border",
     "crates/sunrise-client-render",
+    "crates/sunrise-metalfx",
     "crates/sunrise-render-core",
     "crates/sunrise-render-shaderpack",
     "crates/sunrise-command",
@@ -115,9 +116,12 @@ large_enum_variant = "allow"
 # frame wait for the GPU to finish the one before (#4604).
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
-wgpu-hal = { path = "third_party/wgpu-hal" }
-# naga 30.0.1, with the fixes to its GLSL frontend that shader packs need (THIRD_PARTY_NOTICES.md).
-naga = { path = "third_party/naga" }
+# Experimental Metal 4 integration; pin all workspace crates to the same revision.
+wgpu = { git = "https://github.com/maple-quartz18/wgpu", rev = "5888543a9e56f12d87bd3663ac57f5cf09f55b1a" }
+wgpu-core = { git = "https://github.com/maple-quartz18/wgpu", rev = "5888543a9e56f12d87bd3663ac57f5cf09f55b1a" }
+wgpu-hal = { git = "https://github.com/maple-quartz18/wgpu", rev = "5888543a9e56f12d87bd3663ac57f5cf09f55b1a" }
+wgpu-types = { git = "https://github.com/maple-quartz18/wgpu", rev = "5888543a9e56f12d87bd3663ac57f5cf09f55b1a" }
+naga = { git = "https://github.com/maple-quartz18/wgpu", rev = "5888543a9e56f12d87bd3663ac57f5cf09f55b1a" }
 # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
 # game died before main on CPUs without it (Core 2, #7264; THIRD_PARTY_NOTICES.md). Drop this and
 # the folder once a libmimalloc-sys release has microsoft/mimalloc#1291's fix.

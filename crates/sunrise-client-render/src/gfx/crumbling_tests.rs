@@ -90,6 +90,7 @@ struct Case { uv: vec2<f32>, stage: u32, extent: u32 }
     let atlas = device.create_texture_with_data(
         &queue,
         &wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 4096,

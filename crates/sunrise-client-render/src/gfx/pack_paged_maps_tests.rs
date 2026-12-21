@@ -67,6 +67,7 @@ void main() {
         .create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("Fixture paged normal map"),
                 size: wgpu::Extent3d {
                     width: normals.width,

@@ -20,6 +20,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
     let textures: Vec<wgpu::Texture> = (0..2)
         .map(|array| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 2,
@@ -117,6 +118,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
         ],
     });
     let target = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 5,

@@ -145,6 +145,8 @@ mod tests {
                     game.client
                         .render_snapshot
                         .set(Some(crate::game::RenderSnapshot {
+                            metalfx_frame_generation: false,
+                            metalfx_spatial_scaling: false,
                             gui_frame: None,
                             framebuffer: [800, 600],
                             prepared_generation: None,

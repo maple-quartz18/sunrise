@@ -651,6 +651,7 @@ mod tests {
             queue.write_buffer(&sky.disc.as_ref().unwrap().uniform, 0, &data);
             let target = |format, usage| {
                 device.create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: SIZE,

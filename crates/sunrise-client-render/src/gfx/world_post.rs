@@ -29,6 +29,11 @@ struct WorldTarget {
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
     taa: Option<History>,
+    spatial_requested: bool,
+    #[cfg(target_os = "macos")]
+    spatial: Option<sunrise_metalfx::SpatialScaler>,
+    #[cfg(target_os = "macos")]
+    spatial_group: Option<wgpu::BindGroup>,
 }
 
 /// TAA's two history textures at the output size (the world's, times the upscale), written
@@ -161,6 +166,10 @@ pub struct Post {
     pub upscale: f32,
     /// TAA runs this frame (`jitter`): not on the title screen or under a shader pack.
     taa_on: bool,
+    /// MetalFX spatial scaling is selected for this frame and is supported by the device.
+    spatial_on: bool,
+    spatial_supported: bool,
+    spatial_unavailable_reported: bool,
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
@@ -173,6 +182,10 @@ pub struct Post {
 
 impl Post {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        #[cfg(target_os = "macos")]
+        let spatial_supported = sunrise_metalfx::SpatialScaler::supports(device, format);
+        #[cfg(not(target_os = "macos"))]
+        let spatial_supported = false;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Sunrise post"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../world_post.wgsl").into()),
@@ -343,6 +356,9 @@ impl Post {
             taa: false,
             upscale: 1.0,
             taa_on: false,
+            spatial_on: false,
+            spatial_supported,
+            spatial_unavailable_reported: false,
             target: None,
             taa_resources,
             taa_frame: 0,
@@ -378,9 +394,33 @@ impl Post {
         self.taa_resources.is_some()
     }
 
+    /// Whether native MetalFX spatial scaling is supported by the active renderer.
+    pub fn supports_spatial_scaling(&self) -> bool {
+        self.spatial_supported
+    }
+
+    /// Selects MetalFX spatial scaling when the active device supports it.
+    pub fn set_spatial_scaling(&mut self, enabled: bool) {
+        if enabled && !self.spatial_supported && !self.spatial_unavailable_reported {
+            log::warn!(
+                "Sunrise renderer: MetalFX spatial scaling is unavailable for this graphics device or frame format"
+            );
+            self.spatial_unavailable_reported = true;
+        }
+        let enabled = enabled && self.spatial_supported;
+        if self.spatial_on != enabled {
+            self.taa_previous = None;
+            self.spatial_on = enabled;
+        }
+    }
+
     /// The world's rendered size and the size it is shown at (TAA's history).
     fn sizes(&self, window: [u32; 2]) -> ([u32; 2], [u32; 2]) {
-        let upscale = if self.taa_on { self.upscale } else { 1.0 };
+        let upscale = if self.taa_on || self.spatial_on {
+            self.upscale
+        } else {
+            1.0
+        };
         Self::sizes_with_upscale(window, self.scale, upscale)
     }
 
@@ -401,7 +441,7 @@ impl Post {
     /// world's projection (identity while `on` is false); `view_proj` is the unjittered
     /// projection, relative to `camera`. Call it before `prepare`, once per frame.
     pub fn jitter(&mut self, window: [u32; 2], on: bool, view_proj: Mat4, camera: DVec3) -> Mat4 {
-        self.taa_on = on && self.taa && self.taa_resources.is_some();
+        self.taa_on = on && self.taa && self.taa_resources.is_some() && !self.spatial_on;
         if !self.taa_on {
             self.taa_previous = None;
             return Mat4::IDENTITY;
@@ -456,7 +496,7 @@ impl Post {
         window: [u32; 2],
         always: bool,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        if self.scale == 1.0 && !self.antialias && !self.taa_on && !always {
+        if self.scale == 1.0 && !self.antialias && !self.taa_on && !self.spatial_on && !always {
             self.target = None;
             return None;
         }
@@ -465,11 +505,11 @@ impl Post {
         loop {
             let (size, output) = self.sizes(window);
             let history_size = self.taa_on.then_some(output);
-            if self
-                .target
-                .as_ref()
-                .is_some_and(|t| t.size == size && t.taa.as_ref().map(|h| h.size) == history_size)
-            {
+            if self.target.as_ref().is_some_and(|t| {
+                t.size == size
+                    && t.taa.as_ref().map(|h| h.size) == history_size
+                    && t.spatial_requested == self.spatial_on
+            }) {
                 break;
             }
             self.target = None;
@@ -477,9 +517,19 @@ impl Post {
             // that failed is invalid, so its view fails validation too: catch that as well.
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let target = self.build_target(device, size, history_size);
+            let target = self.build_target(device, size, output, history_size);
             let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
             if error.is_none() {
+                #[cfg(target_os = "macos")]
+                if self.spatial_on && target.spatial.is_none() {
+                    log::warn!(
+                        "Sunrise renderer: MetalFX spatial scaler creation failed; falling back to the existing TAA or native-resolution path"
+                    );
+                    self.spatial_supported = false;
+                    self.spatial_on = false;
+                    self.target = None;
+                    continue;
+                }
                 // New textures: no history yet.
                 self.taa_this_frame.jitter[2] = 1.0;
                 self.target = Some(target);
@@ -516,6 +566,7 @@ impl Post {
         &self,
         device: &wgpu::Device,
         size: [u32; 2],
+        output_size: [u32; 2],
         history_size: Option<[u32; 2]>,
     ) -> WorldTarget {
         {
@@ -533,6 +584,7 @@ impl Post {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             // COPY_SRC: a native pack's material stage reads copies of them (`opaque_depth`,
@@ -540,8 +592,8 @@ impl Post {
             let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
-            let color = make_tex("Scaled world", size, self.format, sampled)
-                .create_view(&Default::default());
+            let color_texture = make_tex("Scaled world", size, self.format, sampled);
+            let color = color_texture.create_view(&Default::default());
             // TEXTURE_BINDING: occlusion culling and TAA read it.
             let depth = make_tex(
                 "Scaled world depth",
@@ -593,12 +645,28 @@ impl Post {
                     show,
                 })
             });
+            #[cfg(target_os = "macos")]
+            let (spatial, spatial_group) = if self.spatial_on {
+                let spatial =
+                    sunrise_metalfx::SpatialScaler::new(device, &color_texture, output_size).ok();
+                let group = spatial
+                    .as_ref()
+                    .map(|scaler| self.bind(device, scaler.output_view()));
+                (spatial, group)
+            } else {
+                (None, None)
+            };
             WorldTarget {
                 size,
                 color,
                 depth,
                 group,
                 taa,
+                spatial_requested: self.spatial_on,
+                #[cfg(target_os = "macos")]
+                spatial,
+                #[cfg(target_os = "macos")]
+                spatial_group,
             }
         }
     }
@@ -621,6 +689,84 @@ impl Post {
     /// The size of the world's own target, when it has one.
     pub fn size(&self) -> Option<[u32; 2]> {
         self.target.as_ref().map(|t| t.size)
+    }
+
+    /// Records the one-time output clear before MetalFX takes ownership of a fresh encoder.
+    #[cfg(target_os = "macos")]
+    pub fn prepare_spatial(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        if !self.spatial_on {
+            return false;
+        }
+        let Some(scaler) = self
+            .target
+            .as_ref()
+            .and_then(|target| target.spatial.as_ref())
+        else {
+            return false;
+        };
+        scaler.prepare_output(encoder);
+        true
+    }
+
+    /// Schedules Metal 4 scaling after the producer and returns its GPU wait.
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)] // Renderer owns the device and orders producer and consumer submissions.
+    pub fn encode_spatial(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        submission: wgpu::SubmissionIndex,
+    ) -> Result<
+        (
+            &wgpu::BindGroup,
+            sunrise_metalfx::interpolation::ConsumerWait,
+        ),
+        String,
+    > {
+        if !self.spatial_on {
+            return Err("MetalFX spatial scaling is not enabled".into());
+        }
+        let target = self.target.as_ref().ok_or("spatial target unavailable")?;
+        let scaler = target
+            .spatial
+            .as_ref()
+            .ok_or("spatial scaler unavailable")?;
+        // Enable before the caller creates the command buffer consuming this output.
+        let hal =
+            unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }.ok_or("Metal queue unavailable")?;
+        hal.enable_strict_event_sync()
+            .map_err(|error| format!("{error:?}"))?;
+        drop(hal);
+        // SAFETY: the producer includes the input and output ordering pass;
+        // the caller submits its next consumer with this completion event.
+        let completion = unsafe { scaler.scale_async(device, submission) }?;
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| {
+            log::info!(
+                "Sunrise MetalFX spatial: Metal 4 scaling submitted with GPU event synchronization"
+            )
+        });
+        Ok((
+            target.spatial_group.as_ref().expect("scaler output group"),
+            completion,
+        ))
+    }
+
+    /// Composites the spatial result from the continuation encoder after the scaler submission.
+    #[cfg(target_os = "macos")]
+    pub fn finish_spatial(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        group: &wgpu::BindGroup,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        let pipeline = if self.antialias {
+            &self.fxaa
+        } else {
+            &self.copy
+        };
+        self.draw_onto(encoder, screen, group, pipeline, timing);
     }
 
     /// Bindings that copy (or anti-alias) `view` onto the screen in `finish_with`.
@@ -782,6 +928,123 @@ fn halton(mut i: u32, base: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    #[allow(unsafe_code)] // This test owns the queue and gated consumer resources.
+    fn metalfx_spatial_three_stage_submission() {
+        use super::*;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = test_device() else {
+            panic!("Metal GPU required")
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
+        assert!(post.supports_spatial_scaling());
+        post.upscale = 2.0;
+        post.set_spatial_scaling(true);
+        let (source, _) = post
+            // No TAA, FXAA, frame generation or shader pack forces a target.
+            // Spatial scaling itself must create its low-resolution source.
+            .prepare(&device, [128, 128], false)
+            .expect("spatial targets");
+        assert_eq!(
+            (source.texture().width(), source.texture().height()),
+            (64, 64)
+        );
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
+            label: None,
+            size: wgpu::Extent3d {
+                width: 128,
+                height: 128,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let output_view = output.create_view(&Default::default());
+        let mut before = device.create_command_encoder(&Default::default());
+        drop(before.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &source,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        assert!(post.prepare_spatial(&mut before));
+        let submitted = queue
+            .submit([before.finish()])
+            .expect("GPU submission failed");
+        let (group, completion) = post
+            .encode_spatial(&device, &queue, submitted)
+            .expect("spatial encoding");
+        let mut after = device.create_command_encoder(&Default::default());
+        post.finish_spatial(&mut after, &output_view, group, None);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("MetalFX spatial standalone readback"),
+            size: 128 * 128 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        after.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(128 * 8),
+                    rows_per_image: Some(128),
+                },
+            },
+            output.size(),
+        );
+        let submitter = super::super::submit::Queue::new(queue.clone(), true);
+        assert!(submitter.threaded());
+        submitter
+            .submit_later(super::super::submit::Job {
+                prior: Vec::new(),
+                encoder: after,
+                metalfx_wait: Some(completion),
+                surface: None,
+                after: None,
+                lost: None,
+            })
+            .unwrap_or_else(|_| panic!("submit thread unavailable"));
+        let submitted = submitter.landed().expect("consumer submission landed");
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submitted),
+                timeout: None,
+            })
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = readback.slice(..).get_mapped_range().unwrap();
+        let center = (64 * 128 + 64) * 8;
+        let red = u16::from_le_bytes([data[center], data[center + 1]]);
+        assert!(
+            (0x3bf0..=0x3c10).contains(&red),
+            "standalone spatial red: {red:#x}"
+        );
+        drop(data);
+        readback.unmap();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
     use super::*;
 
     #[test]

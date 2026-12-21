@@ -150,6 +150,7 @@ impl<'a> Draw<'a> {
         let make = |format| {
             self.device
                 .create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: 1,
@@ -423,6 +424,7 @@ impl<'a> Draw<'a> {
             device.create_texture_with_data(
                 queue,
                 &wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: 1,
@@ -603,6 +605,7 @@ impl<'a> Draw<'a> {
                 )
             });
         let frame = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,

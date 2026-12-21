@@ -70,6 +70,7 @@ fn stage_programs(fsh: &[&str; 3]) -> [Translated; 3] {
 /// A `SIZE` square texture of `format` every stage draws into or samples.
 fn target(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: SIZE,

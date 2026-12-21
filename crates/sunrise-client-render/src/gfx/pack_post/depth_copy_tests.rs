@@ -127,6 +127,7 @@ fn read_layers(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
         })
         .collect();
     let target = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: layers,
@@ -194,6 +195,7 @@ fn multisampled_targets_pass(device: &wgpu::Device, encoder: &mut wgpu::CommandE
         .map(|_| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: SIDE,
@@ -236,11 +238,12 @@ fn multisampled_targets_pass(device: &wgpu::Device, encoder: &mut wgpu::CommandE
 #[ignore = "daily"]
 fn a_copied_depth_texture_keeps_its_depth() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let Some(gpu) = Gpu::new() else { return };
+    let gpu = Gpu::new().expect("GPU adapter required for depth-copy regression");
     let device = &gpu.device;
     for layers in [1, 2] {
         let texture = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIDE,

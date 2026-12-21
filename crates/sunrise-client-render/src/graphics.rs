@@ -325,19 +325,27 @@ pub enum FrameGeneration {
     Off,
     /// AMD FidelityFX Super Resolution 3.1's frame interpolation, ported to WGSL.
     Fsr31,
+    /// Apple MetalFX frame interpolation.
+    MetalFx,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Fsr31];
+    pub const ALL: [FrameGeneration; 3] = [
+        FrameGeneration::Off,
+        FrameGeneration::Fsr31,
+        FrameGeneration::MetalFx,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
             FrameGeneration::Fsr31 => "fsr3.1",
+            FrameGeneration::MetalFx => "metalfx",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
             FrameGeneration::Fsr31 => "FSR 3.1",
+            FrameGeneration::MetalFx => "MetalFX",
         }
     }
     fn parse(s: &str) -> Self {
@@ -423,14 +431,16 @@ pub enum Upscaling {
     Balanced,
     Performance,
     UltraPerformance,
+    MetalFxSpatial,
 }
 impl Upscaling {
-    pub const ALL: [Upscaling; 5] = [
+    pub const ALL: [Upscaling; 6] = [
         Upscaling::Native,
         Upscaling::Quality,
         Upscaling::Balanced,
         Upscaling::Performance,
         Upscaling::UltraPerformance,
+        Upscaling::MetalFxSpatial,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -439,6 +449,7 @@ impl Upscaling {
             Upscaling::Balanced => "balanced",
             Upscaling::Performance => "performance",
             Upscaling::UltraPerformance => "ultraPerformance",
+            Upscaling::MetalFxSpatial => "metalFxSpatial",
         }
     }
     pub fn label(self) -> &'static str {
@@ -448,6 +459,7 @@ impl Upscaling {
             Upscaling::Balanced => "Balanced",
             Upscaling::Performance => "Performance",
             Upscaling::UltraPerformance => "Ultra Performance",
+            Upscaling::MetalFxSpatial => "MetalFX Spatial (2x)",
         }
     }
     /// Output pixels per rendered pixel, along each axis.
@@ -458,6 +470,7 @@ impl Upscaling {
             Upscaling::Balanced => 1.7,
             Upscaling::Performance => 2.0,
             Upscaling::UltraPerformance => 3.0,
+            Upscaling::MetalFxSpatial => 2.0,
         }
     }
     fn parse(s: &str) -> Self {
@@ -1535,6 +1548,17 @@ mod tests {
             .into(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);
+        for mode in FrameGeneration::ALL {
+            let settings = Graphics {
+                frame_generation: mode,
+                ..Graphics::default()
+            };
+            let restored = Graphics::parse(&settings.serialize());
+            assert_eq!(
+                restored.frame_generation, mode,
+                "frame generation setting must survive restart"
+            );
+        }
         // A legacy marker's hold, which names no driver, round-trips too; none writes no line.
         for failed in [Some(String::new()), None] {
             let graphics = Graphics {

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 /// Whether frames go to the submit thread, unless `SUNRISE_SUBMIT_THREAD` says (`0` off, `1` on):
 /// on Linux, where it was measured faster (+32% FPS in a CPU-bound view on Vulkan, #5779). On
-/// macOS's Metal it stalled: offscreen at render distance 12, a tenth to a half of the frame rate
-/// with 20-180 ms p99 frames, against the same binary without it. Windows is not measured yet.
+/// macOS's ordinary Metal path stalled: offscreen at render distance 12, a tenth to a half of
+/// the frame rate with 20-180 ms p99 frames, against the same binary without it. MetalFX frame
+/// generation has a separate policy in [`wanted_for_metalfx`]. Windows is not measured yet.
 pub fn wanted() -> bool {
     match std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() {
         Ok("0") => false,
@@ -23,12 +24,23 @@ pub fn wanted() -> bool {
     }
 }
 
+/// MetalFX may hand its event-gated consumer to the submit thread on macOS.
+/// The explicit global opt-out still disables the thread.
+pub fn wanted_for_metalfx() -> bool {
+    cfg!(target_os = "macos") && std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() != Ok("0")
+}
+
 /// Work to start right after a frame's submission (a readback's `map_async`).
 pub type AfterSubmit = Box<dyn FnOnce() + Send>;
 
 /// A frame for the submit thread: its commands and, in a window, the surface to present.
 pub struct Job {
+    /// Native interop submissions that precede the final frame encoder.
+    pub prior: Vec<wgpu::CommandBuffer>,
     pub encoder: wgpu::CommandEncoder,
+    /// A native MetalFX producer that the frame's command buffers must await.
+    #[cfg(target_os = "macos")]
+    pub metalfx_wait: Option<sunrise_metalfx::interpolation::ConsumerWait>,
     pub surface: Option<wgpu::SurfaceTexture>,
     pub after: Option<AfterSubmit>,
     /// The renderer's device-loss flag: once it is set after the submission, the frame's
@@ -43,7 +55,7 @@ struct Thread {
 
 /// What the submit thread sent back, once it is taken in by [`Queue::wait`].
 struct Landing {
-    done: mpsc::Receiver<wgpu::SubmissionIndex>,
+    done: mpsc::Receiver<Option<wgpu::SubmissionIndex>>,
     landed: Option<wgpu::SubmissionIndex>,
 }
 
@@ -61,6 +73,7 @@ pub struct Queue {
 
 impl Queue {
     /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
+    #[allow(unsafe_code)] // MetalFX jobs preserve their originating queue and strict gates.
     pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
         let mut this = Self {
             queue,
@@ -79,12 +92,41 @@ impl Queue {
             .name("Render submit".into())
             .spawn(move || {
                 for job in job_rx {
-                    let commands = job.encoder.finish();
-                    let submission = queue.submit([commands]);
+                    let commands = job
+                        .prior
+                        .into_iter()
+                        .chain([job.encoder.finish()])
+                        .collect::<Vec<_>>();
+                    #[cfg(target_os = "macos")]
+                    let submission = if let Some(wait) = job.metalfx_wait {
+                        // SAFETY: the render thread created this token for the
+                        // same device and encoded these commands after strict
+                        // Metal event synchronization was enabled.
+                        match unsafe { wait.submit(&queue, commands) } {
+                            Ok(index) => Some(index),
+                            Err(error) => {
+                                log::error!(
+                                    "Sunrise renderer: MetalFX consumer submission failed: {error}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        queue.submit(commands)
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let submission = queue.submit(commands);
+                    if submission.is_none()
+                        && let Some(lost) = &job.lost
+                    {
+                        lost.store(true, Ordering::Relaxed);
+                    }
                     let lost = || {
-                        job.lost
-                            .as_ref()
-                            .is_some_and(|lost| lost.load(Ordering::Relaxed))
+                        submission.is_none()
+                            || job
+                                .lost
+                                .as_ref()
+                                .is_some_and(|lost| lost.load(Ordering::Relaxed))
                     };
                     if !lost()
                         && let Some(after) = job.after
@@ -155,7 +197,7 @@ impl Queue {
                 .done
                 .recv()
                 .expect("Sunrise renderer: the submit thread stopped");
-            l.landed = Some(submission);
+            l.landed = submission;
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.waited.fetch_add(nanos, Ordering::Relaxed);
         }
@@ -232,7 +274,10 @@ mod tests {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&source, 0, &copy, 0, 4);
             let job = Job {
+                prior: Vec::new(),
                 encoder,
+                #[cfg(target_os = "macos")]
+                metalfx_wait: None,
                 surface: None,
                 after: None,
                 lost: None,

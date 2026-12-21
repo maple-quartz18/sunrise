@@ -199,7 +199,7 @@ pub(super) fn bitcast_outputs(module: &mut naga::Module, outputs: &[(u32, naga::
         return;
     };
     let mut new_members = members.clone();
-    // (member, integer kind) of each output that changes.
+    // (member, target vector type) of each output that changes.
     let mut changed = Vec::new();
     for (i, m) in members.iter().enumerate() {
         let Some(naga::Binding::Location { location, .. }) = m.binding else {
@@ -237,7 +237,7 @@ pub(super) fn bitcast_outputs(module: &mut naga::Module, outputs: &[(u32, naga::
             *interpolation = Some(naga::Interpolation::Flat);
             *sampling = None;
         }
-        changed.push((i, kind));
+        changed.push((i, ty));
     }
     if changed.is_empty() {
         return;
@@ -270,12 +270,11 @@ pub(super) fn bitcast_outputs(module: &mut naga::Module, outputs: &[(u32, naga::
         };
         let mut components = components.clone();
         let mut first = None;
-        for &(member, kind) in &changed {
+        for &(member, ty) in &changed {
             let e = f.expressions.append(
-                Expression::As {
+                Expression::Bitcast {
                     expr: components[member],
-                    kind,
-                    convert: None,
+                    ty,
                 },
                 sp,
             );

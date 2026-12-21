@@ -59,6 +59,7 @@ fn unknown_samplers_and_colortex0_to_3_in_gbuffers_terrain_read_the_atlas() {
         .create_texture_with_data(
             &gpu.queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("Original one-colour atlas"),
                 size: wgpu::Extent3d {
                     width: 2,

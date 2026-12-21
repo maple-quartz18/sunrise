@@ -88,6 +88,9 @@ mod entity_draw;
 mod hdr_config;
 #[cfg(test)]
 mod inter_stage_tests;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod metal4_culling_handoff;
 mod renderer_construction;
 mod section_fade;
 mod section_upload;
@@ -649,6 +652,7 @@ impl Renderer {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &map.pixels,
@@ -703,6 +707,7 @@ impl Renderer {
             format: config.format,
             usage: config.usage,
             view_formats: &config.view_formats,
+            texture_binding_view_dimension: None,
         })
     }
     /// The share of real frames frame generation shows a made frame before (1 while it
@@ -737,15 +742,39 @@ impl Renderer {
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
-    /// Frame generation on or off (FSR 3.1's frame interpolation).
-    pub fn set_frame_generation(&mut self, on: bool) {
+    /// Whether this device and frame format support Metal 4 spatial scaling.
+    pub fn metalfx_spatial_scaling_supported(&self) -> bool {
+        self.world_post.supports_spatial_scaling()
+    }
+    /// Whether the current device supports Metal 4 frame interpolation.
+    pub fn metalfx_frame_generation_supported(&self) -> bool {
+        *self.metalfx_frame_generation_support.get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                sunrise_metalfx::interpolation::Interpolator::supported(&self.device)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                false
+            }
+        })
+    }
+    /// Select the frame generation algorithm.
+    pub fn set_frame_generation(&mut self, mode: crate::graphics::FrameGeneration) {
+        let on = mode != crate::graphics::FrameGeneration::Off
+            && (mode != crate::graphics::FrameGeneration::MetalFx || cfg!(target_os = "macos"));
+        if self.frame_gen.metal_requested != (mode == crate::graphics::FrameGeneration::MetalFx) {
+            self.frame_gen.stop();
+        }
+        self.frame_gen.metal_requested = mode == crate::graphics::FrameGeneration::MetalFx;
         if !on {
             self.frame_gen.stop();
         }
         self.frame_gen.on = on;
     }
-    /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
-    /// `sharpness`: how much TAA's upscaled picture is sharpened, 0..=1.
+    /// `upscale`: output pixels per rendered pixel (1: native).
+    /// `spatial`: use MetalFX spatial scaling when the active device supports it.
+    /// `sharpness`: how much the TAA-upscaled picture is sharpened, 0..=1.
     pub fn set_world_post(
         &mut self,
         scale: f32,
@@ -753,13 +782,20 @@ impl Renderer {
         taa: bool,
         upscale: f32,
         sharpness: f32,
+        spatial: bool,
     ) {
         self.world_post.set_sharpness(&self.device, sharpness);
+        let spatial = spatial && self.world_post.supports_spatial_scaling();
+        self.world_post.set_spatial_scaling(spatial);
         let taa = taa && self.world_post.supports_taa();
         self.world_post.scale = scale.clamp(0.25, 2.0);
         self.world_post.antialias = antialias && !taa;
         self.world_post.taa = taa;
-        self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
+        self.world_post.upscale = if taa || spatial {
+            upscale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
     }
     /// The Texture Filtering and Max Anisotropy options (`filtering`: 0 none, 1 RGSS, 2
     /// anisotropic; `bit`: `maxAnisotropyBit`). All take LevelRenderer's chunk layer sampler

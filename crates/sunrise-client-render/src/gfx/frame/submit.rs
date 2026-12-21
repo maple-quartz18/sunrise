@@ -1,6 +1,7 @@
 use super::super::*;
 
 pub(in super::super) struct SubmitFrameArgs<'a, 'b> {
+    pub prior: Vec<wgpu::CommandBuffer>,
     pub frame: &'a Frame<'b>,
     pub checks: Option<GpuChecks>,
     pub surface_frame: Option<wgpu::SurfaceTexture>,
@@ -17,6 +18,7 @@ pub(in super::super) struct SubmitFrameArgs<'a, 'b> {
 }
 
 impl Renderer {
+    #[allow(unsafe_code)] // MetalFX event belongs to this renderer's device and gates this submit.
     pub(in super::super) fn submit_and_present_frame(
         &mut self,
         mut encoder: wgpu::CommandEncoder,
@@ -27,9 +29,10 @@ impl Renderer {
             checks,
             surface_frame,
             reconfigure,
+            prior,
             readback,
             target_texture,
-            fg_frames,
+            mut fg_frames,
             fg_made,
             has_section_copies,
             lifts_world,
@@ -102,15 +105,23 @@ impl Renderer {
                 Some(copy_frame(&self.device, &mut encoder, &texture, size))
             });
         let first_frame = self.first_frame == FirstFrame::Submit;
+        #[cfg(target_os = "macos")]
+        let mut completion = self.frame_gen.take_metalfx_completion();
+        #[cfg(target_os = "macos")]
+        let defer_metalfx =
+            self.frame_gen.metal_requested && fg_frames.is_some() && self.queue.threaded();
+        #[cfg(not(target_os = "macos"))]
+        let defer_metalfx = false;
         // Finished, submitted and presented on the submit thread when nothing after the
         // submission needs this one: screenshots' readbacks, the error scopes (one per
         // thread), the first frame's startup log, VSync's frame callback, a reconfigure.
         // Frame generation presents its own frames (`frame_gen.present` below).
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
-        let (encoder, surface_frame, after) = if readback.is_none()
+        let (encoder, surface_frame, after, prior) = if readback.is_none()
+            && (submit::wanted() || defer_metalfx)
             && frame.pack.frame_timing.is_none()
-            && fg_frames.is_none()
+            && (fg_frames.is_none() || defer_metalfx)
             && hdr_readback.is_none()
             && checks.is_none()
             && !first_frame
@@ -118,7 +129,7 @@ impl Renderer {
             && self.hdr_marker.is_none()
             && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
         {
-            let offscreen = surface_frame.is_none();
+            let offscreen = self.surface.is_none();
             // Occlusion culling's results, GPU culling's statistics and a shader pack's centre
             // depth are read back as soon as the frame is submitted, as here.
             let culling = self.after_submit();
@@ -126,24 +137,44 @@ impl Renderer {
                 Some((_, Some(post))) => post.submitted(),
                 _ => None,
             };
-            let after = (culling.is_some() || center.is_some()).then(|| {
-                Box::new(move || {
-                    if let Some(read) = culling {
-                        read();
-                    }
-                    if let Some(read) = center {
-                        read();
-                    }
-                }) as submit::AfterSubmit
-            });
+            let presentation = if defer_metalfx {
+                fg_frames.take().and_then(|(real, generated)| {
+                    self.frame_gen.prepare_present(real, generated, fg_made)
+                })
+            } else {
+                None
+            };
+            let after =
+                (culling.is_some() || center.is_some() || presentation.is_some()).then(|| {
+                    Box::new(move || {
+                        if let Some(read) = culling {
+                            read();
+                        }
+                        if let Some(read) = center {
+                            read();
+                        }
+                        if let Some(present) = presentation {
+                            present();
+                        }
+                    }) as submit::AfterSubmit
+                });
+            #[cfg(target_os = "macos")]
+            let has_metalfx_wait = completion.is_some();
             let job = submit::Job {
+                prior,
                 encoder,
+                #[cfg(target_os = "macos")]
+                metalfx_wait: completion.take(),
                 surface: surface_frame,
                 after,
                 lost: Some(self.device_lost.clone()),
             };
             match self.queue.submit_later(job) {
                 Ok(()) => {
+                    #[cfg(target_os = "macos")]
+                    if defer_metalfx && has_metalfx_wait {
+                        self.frame_gen.report_async_submit();
+                    }
                     self.deferred = Some(offscreen);
                     // The frame's waits for the previous one on the submit thread.
                     self.last_wait += self.queue.take_waited();
@@ -152,17 +183,69 @@ impl Renderer {
                     self.shadow_visible = shadow_visible;
                     return Ok(true);
                 }
-                Err(back) => (back.encoder, back.surface, back.after),
+                Err(back) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        completion = back.metalfx_wait;
+                    }
+                    (back.encoder, back.surface, back.after, back.prior)
+                }
             }
         } else {
-            (encoder, surface_frame, None)
+            (encoder, surface_frame, None, prior)
         };
-        let commands = crate::spans::time("encode", || encoder.finish());
+        let commands = crate::spans::time("encode", || {
+            prior
+                .into_iter()
+                .chain([encoder.finish()])
+                .collect::<Vec<_>>()
+        });
         if first_frame {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
-        let submission = crate::spans::time("submit", || self.queue.submit([commands]));
+        #[cfg(target_os = "macos")]
+        let submission = if let Some(completion) = completion {
+            // SAFETY: the event and queue belong to the renderer's device;
+            // strict gates were enabled before these consumer commands encoded.
+            unsafe { completion.submit(&self.queue, commands) }
+                .map_err(|error| format!("MetalFX consumer: {error}"))?
+        } else {
+            crate::spans::time("submit", || self.queue.submit(commands))
+                .ok_or(super::in_flight::LOST)?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let submission = crate::spans::time("submit", || self.queue.submit(commands))
+            .ok_or(super::in_flight::LOST)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::sync::{
+                OnceLock,
+                atomic::{AtomicUsize, Ordering},
+            };
+            static ENABLED: OnceLock<bool> = OnceLock::new();
+            static FRAMES: AtomicUsize = AtomicUsize::new(0);
+            if *ENABLED.get_or_init(|| std::env::var_os("SUNRISE_METAL4_TRACE").is_some()) {
+                let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+                if frame == 1 || frame.is_multiple_of(120) {
+                    // SAFETY: the HAL guard only observes atomic counters on this live queue.
+                    if let Some(queue) = unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() } {
+                        let [no_candidate, encode, submit, no_timeline] =
+                            queue.metal4_fallback_counts();
+                        eprintln!(
+                            "SUNRISE_METAL4_TRACE frame={frame} native_render={} native_compute={} native_transfer={} fallback_no_candidate={} fallback_encode={} fallback_submit={} fallback_no_timeline={}",
+                            queue.metal4_render_submissions(),
+                            queue.metal4_compute_submissions(),
+                            queue.metal4_transfer_submissions(),
+                            no_candidate,
+                            encode,
+                            submit,
+                            no_timeline,
+                        );
+                    }
+                }
+            }
+        }
         // The submission is often where a loss shows: no readbacks, screenshot or present
         // after it (the acquired surface texture is dropped undrawn).
         if self.device_lost() {

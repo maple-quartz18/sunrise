@@ -202,6 +202,7 @@ fn replacement(change: Change, final_shader: bool) {
 fn texture(device: &wgpu::Device, [width, height]: [u32; 2], format: T) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("Original world-target regression input"),
             size: wgpu::Extent3d {
                 width,

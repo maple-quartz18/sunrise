@@ -11,21 +11,21 @@ bytemuck = { version = "1.24", features = ["derive"] }
 glam = "0.30"
 half = "2"
 log = "0.4"
-naga = { version = "30.0.1", features = ["wgsl-in", "glsl-in", "hlsl-out"] }
+naga = { version = "31.0.0", features = ["wgsl-in", "glsl-in", "glsl-native-stack", "hlsl-out"] }
 pollster = "0.4"
 serde_json = "1.0"
 smallvec = { version = "1", features = ["const_new"] }
 sunrise-core = { path = "../sunrise-core" }
 sunrise-render-core = { path = "../sunrise-render-core" }
 sunrise-shaders = { path = "../sunrise-shaders" }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"] }
 
 [features]
 test-support = []
 
 [dev-dependencies]
 # tests/spirv_dump.rs writes every program as SPIR-V and hashes it.
-naga = { version = "30.0.1", features = ["wgsl-in", "glsl-in", "hlsl-out", "spv-out"] }
+naga = { version = "31.0.0", features = ["wgsl-in", "glsl-in", "glsl-native-stack", "hlsl-out", "spv-out"] }
 sha2 = "0.10.9"
 tempfile = "3"
 

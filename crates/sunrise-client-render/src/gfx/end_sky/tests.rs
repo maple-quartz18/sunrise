@@ -140,6 +140,7 @@ fn separate_draws_match_combined_celestial_pixels() {
         device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width,
@@ -210,6 +211,7 @@ fn separate_draws_match_combined_celestial_pixels() {
     let first = resident.mesh.as_ref().unwrap().1.clone();
     let render = |sky: &EndSky, flash: &[Vertex], combined: bool| {
         let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 64,

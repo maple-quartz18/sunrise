@@ -42,6 +42,7 @@ fn terrain_source_ownership_gpu() {
     eprintln!("TERRAIN_SOURCE_ADAPTER {:?}", adapter.get_info());
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 1,
@@ -312,6 +313,7 @@ fn terrain_source_ownership_gpu() {
         usage: wgpu::BufferUsages::INDEX,
     });
     let target = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,

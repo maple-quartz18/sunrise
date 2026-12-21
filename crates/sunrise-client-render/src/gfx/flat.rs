@@ -1230,6 +1230,7 @@ mod tests {
     #[test]
     fn adreno_draws_flat_under_dx12_only() {
         let mut info = wgpu::AdapterInfo {
+            queue_families: Vec::new(),
             name: "Qualcomm(R) Adreno(TM) X1-45 GPU".into(),
             vendor: 0x4d4f_4351,
             device: 0,
@@ -1254,6 +1255,7 @@ mod tests {
     #[test]
     fn intel_vulkan_detection_preserves_workaround_on_older_mesa_and_allows_modern_raptor_lake() {
         let mut info = wgpu::AdapterInfo {
+            queue_families: Vec::new(),
             name: "Intel(R) Iris(R) Xe Graphics (RPL-U)".into(),
             vendor: 0x8086,
             device: 0xa7a1,

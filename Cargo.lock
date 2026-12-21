@@ -326,11 +326,11 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
 name = "bit-set"
-version = "0.10.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.10.2",
 ]
 
 [[package]]
@@ -341,6 +341,12 @@ checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
 
 [[package]]
 name = "bitflags"
@@ -1103,6 +1109,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
 ]
 
@@ -1552,9 +1559,9 @@ dependencies = [
 
 [[package]]
 name = "glow"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29038e1c483364cc6bb3cf78feee1816002e127c331a1eec55a4d202b9e1adb5"
+checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
 dependencies = [
  "js-sys",
  "slotmap",
@@ -2350,6 +2357,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "macro_rules_attribute"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c"
+dependencies = [
+ "macro_rules_attribute-proc_macro",
+ "pastey",
+]
+
+[[package]]
+name = "macro_rules_attribute-proc_macro"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
+
+[[package]]
 name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2378,6 +2401,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "metal-rust"
+version = "1.0.1"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=59582d1ecad603d3d74c1688bff482f18aa0a809#59582d1ecad603d3d74c1688bff482f18aa0a809"
+dependencies = [
+ "metal-rust-ffi",
+ "raw-window-handle",
+]
+
+[[package]]
+name = "metal-rust-ffi"
+version = "1.0.1"
+source = "git+https://github.com/maple-quartz18/Metal-Rust?rev=59582d1ecad603d3d74c1688bff482f18aa0a809#59582d1ecad603d3d74c1688bff482f18aa0a809"
+dependencies = [
+ "block2 0.6.2",
+ "cc",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2524,7 +2573,8 @@ dependencies = [
 
 [[package]]
 name = "naga"
-version = "30.0.1"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -2543,20 +2593,20 @@ dependencies = [
  "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",
+ "stacker",
  "thiserror 2.0.21",
  "unicode-ident",
 ]
 
 [[package]]
 name = "naga-types"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "590afbf58a6f4f62873cd5cff4468061844bafa1cdf399cc954537c22d768d49"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
+ "bytemuck",
  "hashbrown 0.17.1",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2909,6 +2959,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -2967,7 +3018,9 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -3177,6 +3230,12 @@ dependencies = [
  "smallvec",
  "windows-link",
 ]
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pbkdf2"
@@ -4852,6 +4911,7 @@ dependencies = [
  "sunrise-items",
  "sunrise-java-properties",
  "sunrise-level",
+ "sunrise-metalfx",
  "sunrise-mod-api",
  "sunrise-mod-api-macros",
  "sunrise-mod-package",
@@ -5228,6 +5288,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunrise-metalfx"
+version = "0.1.0"
+dependencies = [
+ "metal-rust",
+ "metal-rust-ffi",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "sunrise-mod-api"
 version = "0.1.0"
 dependencies = [
@@ -5382,7 +5452,13 @@ name = "sunrise-mod-render"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "metal-rust",
+ "metal-rust-ffi",
+ "objc2 0.6.5",
+ "objc2-metal 0.3.2",
+ "pollster",
  "sunrise-client-render",
+ "sunrise-metalfx",
  "sunrise-mod-api",
  "sunrise-mod-api-gen",
  "sunrise-mod-api-macros",
@@ -6740,22 +6816,20 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wgpu"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "527ccdf43dd5b2e8676eed9984ce00e2bbb0a1b85b70c1969dcb6cd2eb55ab9e"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
+ "concurrent-queue",
  "document-features",
  "hashbrown 0.17.1",
  "js-sys",
  "log",
  "naga",
- "parking_lot",
- "portable-atomic",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -6765,18 +6839,18 @@ dependencies = [
  "web-sys",
  "wgpu-core",
  "wgpu-hal",
+ "wgpu-sync",
  "wgpu-types",
 ]
 
 [[package]]
 name = "wgpu-core"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "arrayvec",
  "bit-set",
- "bit-vec",
+ "bit-vec 0.10.2",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg_aliases",
@@ -6786,52 +6860,59 @@ dependencies = [
  "log",
  "naga",
  "naga-types",
- "once_cell",
- "parking_lot",
- "portable-atomic",
+ "num-traits",
  "profiling",
  "raw-window-handle",
  "rustc-hash 1.1.0",
+ "scopeguard",
  "smallvec",
  "thiserror 2.0.21",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
- "wgpu-core-deps-windows-linux-android",
+ "wgpu-core-deps-linux-android-bsd",
+ "wgpu-core-deps-windows",
  "wgpu-hal",
  "wgpu-naga-bridge",
+ "wgpu-sync",
  "wgpu-types",
 ]
 
 [[package]]
 name = "wgpu-core-deps-apple"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "061f3d319a40d39d00b1ecc2c33b89fe21d4e6fe01859df3500a3a8ecccd6b68"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-core-deps-emscripten"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d98b86cf4abf524a902dd35f18ca6a3f08fc2ae9847c8f10b48e30491b1f0b86"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
-name = "wgpu-core-deps-windows-linux-android"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7586165fd5f6d881cb9ce4bb71f40d6caab2c0f1837e3fc1d9788a197fb6004f"
+name = "wgpu-core-deps-linux-android-bsd"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-windows"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-hal"
-version = "30.0.1"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -6851,6 +6932,8 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "metal-rust",
+ "metal-rust-ffi",
  "naga",
  "naga-types",
  "ndk-sys",
@@ -6860,16 +6943,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
- "once_cell",
  "ordered-float",
- "parking_lot",
- "portable-atomic",
- "portable-atomic-util",
  "profiling",
  "range-alloc",
  "raw-window-handle",
  "raw-window-metal",
  "renderdoc-sys",
+ "scopeguard",
  "smallvec",
  "static_assertions",
  "thiserror 2.0.21",
@@ -6877,6 +6957,7 @@ dependencies = [
  "wayland-sys",
  "web-sys",
  "wgpu-naga-bridge",
+ "wgpu-sync",
  "wgpu-types",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -6885,24 +6966,36 @@ dependencies = [
 
 [[package]]
 name = "wgpu-naga-bridge"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f62e73117bb7a62bfd9c5a5841438a823f6566c6442a808ee269d2d055c081"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "naga",
  "wgpu-types",
 ]
 
 [[package]]
+name = "wgpu-sync"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+dependencies = [
+ "cfg-if",
+ "lock_api",
+ "once_cell",
+ "parking_lot",
+ "portable-atomic",
+ "portable-atomic-util",
+]
+
+[[package]]
 name = "wgpu-types"
-version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99dad6f1fbdbbdb4c278a6508b059d44688f5cebddf78d005a46a31340269286"
+version = "31.0.0"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "js-sys",
  "log",
+ "macro_rules_attribute",
  "naga-types",
  "raw-window-handle",
  "static_assertions",
@@ -7493,7 +7586,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

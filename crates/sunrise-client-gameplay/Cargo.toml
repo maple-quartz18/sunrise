@@ -8,12 +8,12 @@ description = "Client-only gameplay: what vanilla's client jar adds to the logic
 
 [dependencies]
 tempfile = { version = "3", optional = true }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"], optional = true }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"], optional = true }
 sunrise-theme = { path = "../sunrise-theme", optional = true }
 sunrise-optifine = { path = "../sunrise-optifine", optional = true }
 sunrise-friends = { path = "../sunrise-friends", optional = true }
 pollster = { version = "0.4", optional = true }
-naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out"], optional = true }
+naga = { version = "31.0.0", features = ["wgsl-in", "hlsl-out"], optional = true }
 bytemuck = { version = "1.24", features = ["derive"], optional = true }
 ab_glyph = { version = "0.2.32", optional = true }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
@@ -88,7 +88,7 @@ client = ["dep:sunrise-theme", "dep:sunrise-optifine", "dep:wgpu", "dep:pollster
 default = ["client"]
 
 [target."cfg(windows)".dependencies]
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12"], optional = true }
+wgpu = { version = "31.0.0", default-features = false, features = ["dx12"], optional = true }
 
 [target."cfg(not(target_os = \"macos\"))".dependencies]
-wgpu = { version = "30.0.1", default-features = false, features = ["gles"], optional = true }
+wgpu = { version = "31.0.0", default-features = false, features = ["gles"], optional = true }

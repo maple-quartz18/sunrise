@@ -16,6 +16,7 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     eprintln!("midpoint probe adapter: {:?}", adapter.get_info());
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,
@@ -190,6 +191,7 @@ fn terrain_vertices_go_down_to_the_32768th_below_them() {
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,
@@ -264,6 +266,7 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,
@@ -621,6 +624,7 @@ pub(super) fn sample_page(
         })
         .collect();
     let output = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: count,

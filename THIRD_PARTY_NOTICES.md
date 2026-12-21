@@ -81,22 +81,19 @@ original classes, game shaders, textures or prepared resources are distributed h
 
 ## wgpu-hal
 
-`third_party/wgpu-hal` is [wgpu-hal](https://github.com/gfx-rs/wgpu) 30.0.1 by the gfx-rs
-developers, with upstream fixes applied
-([gfx-rs/wgpu#10124](https://github.com/gfx-rs/wgpu/pull/10124),
-[gfx-rs/wgpu#10714](https://github.com/gfx-rs/wgpu/pull/10714)). Its GL backend also reports
-the context's sampled textures and samplers per shader stage (usually 32 on desktop GL,
-where WebGL2's minimum 16 was reported before), so a pipeline layout the driver accepts is
-not refused. Its GL backend copies depth and stencil textures with a framebuffer blit, where
-`glCopyTexSubImage` read only colour and left the copy empty. It is licensed under MIT or
-Apache-2.0; both licenses are in that folder
-(`LICENSE.MIT`, `LICENSE.APACHE`).
+The workspace uses [wgpu](https://github.com/gfx-rs/wgpu) 31.0.0 from the
+revision pinned in `Cargo.toml`. Its GLES backend preserves the Sunrise depth/stencil
+framebuffer blit and a 32-slot ceiling for texture and sampler bindings. The actual
+per-stage limit is still queried from the graphics driver. `third_party/wgpu-hal`
+contains the previous 30.0.1 source for reference and is not the selected Cargo patch.
+wgpu is licensed under MIT or Apache-2.0; the previous vendored source includes both.
 
 ## naga
 
-`third_party/naga` is [naga](https://github.com/gfx-rs/wgpu) 30.0.1 by the gfx-rs developers, with
-fixes to its GLSL frontend that shader packs need, each applied in the commit that needed it. It is licensed under MIT or Apache-2.0; both licenses
-are in that folder (`LICENSE.MIT`, `LICENSE.APACHE`).
+The workspace uses [naga](https://github.com/gfx-rs/wgpu) 31.0.0 from the
+same pinned fork. `third_party/naga` contains the previous 30.0.1 source for
+reference and is not the selected Cargo patch. Both versions are licensed under
+MIT or Apache-2.0.
 
 The GLSL frontend also resets the common type for each comma-separated declarator so one
 variable's array specifier does not change later variables.
@@ -122,9 +119,10 @@ The shared interpolation defaults also compile with `glsl-in` alone, without nee
 SPIR-V or WGSL frontend to enable them.
 The HLSL backend's texture-sampling offset cast preserves the offset's scalar or vector width,
 including `int` for 1D and `int3` for 3D textures instead of always using `int2`.
-The GLSL frontend also bounds live parser recursion, the nesting depth of array and struct types
+The GLSL frontend bounds live parser recursion, the nesting depth of array and struct types
 (arrays of arrays, and structs whose members are earlier structs), and HIR expression tree height (longest operand dependency path, checked before recursive lowering) to
-`MAX_RECURSION_DEPTH` (200, matching the vendored WGSL parser's stack-safety precedent), returning
+`MAX_RECURSION_DEPTH` (200) on native desktop builds with `glsl-native-stack`; other builds
+use a 64-frame parser limit. Native parser stacks grow on demand. Deep inputs return
 a source-located `ErrorKind::RecursionLimitExceeded` instead of overflowing the stack.
 `&&` and `||` evaluate a right operand that has side effects (a function call, an assignment, an
 atomic) only when the left operand does not decide the result (GLSL 4.60 §5.9); a side-effect-free

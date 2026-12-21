@@ -77,6 +77,7 @@ void main() {
                     device.create_texture_with_data(
                         &queue,
                         &wgpu::TextureDescriptor {
+                            texture_binding_view_dimension: None,
                             label: Some("Original fixture companion array"),
                             size: wgpu::Extent3d {
                                 width: side,

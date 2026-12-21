@@ -34,6 +34,7 @@ impl Renderer {
         view_target: &wgpu::TextureView,
         target_texture: &wgpu::Texture,
         overlay: &Overlay,
+        already_tonemapped: bool,
     ) -> Option<(ScreenshotRequest, wgpu::Buffer)> {
         // Sunrise's own pass timings (#5887) time the real frame's overlay only: a made frame's
         // would count the same passes twice.
@@ -231,7 +232,10 @@ impl Renderer {
         if overlay.real {
             self.test_hooks.tone_curve_ran = curve && self.hdr.is_some();
         }
-        if curve && let Some(hdr) = &self.hdr {
+        if curve
+            && !already_tonemapped
+            && let Some(hdr) = &self.hdr
+        {
             hdr.tonemap(encoder, timing.as_mut());
         }
         if !frame.screen.is_empty() {

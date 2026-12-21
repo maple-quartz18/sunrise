@@ -33,6 +33,7 @@ pub(super) fn upscaled_array(
     device.create_texture_with_data(
         queue,
         &wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: sprite,

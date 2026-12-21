@@ -301,6 +301,7 @@ mod tests {
 
     fn adapter() -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
+            queue_families: Vec::new(),
             name: "Test GPU".into(),
             vendor: 0x10de,
             device: 1,

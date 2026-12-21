@@ -51,6 +51,7 @@ void main() {
         let atlas = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 2,
@@ -672,6 +673,7 @@ void main() {
         });
 
         let color = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,

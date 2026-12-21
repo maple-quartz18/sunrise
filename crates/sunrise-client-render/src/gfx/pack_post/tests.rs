@@ -492,6 +492,7 @@ fn a_composite_program_blends_onto_its_buffer() {
     .unwrap_or_else(|| panic!("the pass builds: {notes:?}"));
     // colortex3 holds (0.75, 0.5, 0.25, 0.5) before the pass.
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 64,

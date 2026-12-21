@@ -1,3 +1,4 @@
 {
-  "sunrise_video_plus.particle_culling": "Отсечение частиц"
+  "sunrise_video_plus.particle_culling": "Отсечение частиц",
+  "sunrise_video_plus.upscaling.metalfx_spatial": "Пространственное масштабирование MetalFX (2x)"
 }

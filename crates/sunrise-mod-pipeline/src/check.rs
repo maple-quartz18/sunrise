@@ -104,6 +104,7 @@ fn translate_validated(module: &naga::Module, info: &ModuleInfo) -> Vec<String> 
                 },
                 &naga::back::hlsl::PipelineOptions {
                     entry_point: Some((e.stage, e.name.clone())),
+                    ..Default::default()
                 },
             )
             .write(module, info, None)

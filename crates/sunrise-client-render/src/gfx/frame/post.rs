@@ -2,6 +2,7 @@ use super::*;
 
 pub(in crate::gfx) struct PostPassArgs<'a> {
     pub(in crate::gfx) frame: &'a Frame<'a>,
+    pub(in crate::gfx) started: Instant,
     pub(in crate::gfx) scaled: Option<(wgpu::TextureView, wgpu::TextureView)>,
     pub(in crate::gfx) view_target: wgpu::TextureView,
     pub(in crate::gfx) target_texture: wgpu::Texture,
@@ -28,6 +29,8 @@ pub(in crate::gfx) struct PostPassArgs<'a> {
     pub(in crate::gfx) size: [u32; 2],
     pub(in crate::gfx) jittered: Mat4,
     pub(in crate::gfx) view_proj: Mat4,
+    pub(in crate::gfx) camera_view: Mat4,
+    pub(in crate::gfx) camera_projection: Mat4,
     pub(in crate::gfx) hand_view_proj: Mat4,
     pub(in crate::gfx) hand_quads: u32,
     pub(in crate::gfx) made_hand_vertex: i32,
@@ -54,12 +57,15 @@ pub(in crate::gfx) struct PostPassArgs<'a> {
 }
 
 pub(in crate::gfx) struct PostPassResult {
+    /// Command buffers that must run before the continuation encoder (MetalFX spatial scaling).
+    pub(in crate::gfx) prior: Vec<wgpu::CommandBuffer>,
     pub(in crate::gfx) readback: Option<(ScreenshotRequest, wgpu::Buffer)>,
     pub(in crate::gfx) target_texture: wgpu::Texture,
     pub(in crate::gfx) fg_made: bool,
 }
 
 impl Renderer {
+    #[allow(unsafe_code)] // The spatial completion gates this renderer's same-device consumer.
     pub(in crate::gfx) fn run_post_and_overlay(
         &mut self,
         mut encoder: wgpu::CommandEncoder,
@@ -68,6 +74,7 @@ impl Renderer {
     ) -> std::result::Result<(wgpu::CommandEncoder, PostPassResult), String> {
         let PostPassArgs {
             frame,
+            started,
             scaled,
             view_target,
             target_texture,
@@ -94,6 +101,8 @@ impl Renderer {
             size,
             jittered,
             view_proj,
+            camera_view,
+            camera_projection,
             hand_view_proj,
             hand_quads,
             made_hand_vertex,
@@ -116,6 +125,7 @@ impl Renderer {
         } = args;
 
         let mut fg_made = false;
+        let mut prior = Vec::new();
         // Sunrise's HDR as served to the pack whose post passes draw this frame; `None` when none
         // draws (no pack, or no scaled target to run it on: the world without its passes).
         let mut drawn_pack_hdr = None;
@@ -426,7 +436,14 @@ impl Renderer {
             self.pack_post = Some((dimension, Some(post)));
             ran?;
         } else if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
+            let matrices = if self.frame_gen.metal_requested {
+                self.frame_gen
+                    .camera_matrices(camera_view, camera_projection, frame.camera)
+            } else {
+                None
+            };
             let camera = frame_gen::Camera {
+                frame_time: started,
                 jittered,
                 view_proj,
                 depth: depth.clone(),
@@ -436,6 +453,7 @@ impl Renderer {
                 near: NEAR_PLANE,
                 far: frame.depth_far,
                 fov_y: frame.fov_degrees.to_radians(),
+                matrices,
             };
             let overlay = Overlay {
                 hand_quads: hand_quads * u32::from(!pack_draws_hand),
@@ -451,14 +469,54 @@ impl Renderer {
             };
             let onto = (&view_target, &target_texture, generated);
             fg_made =
-                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world);
+                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world)?;
         } else if scaled.is_some() {
-            self.world_post.finish(
-                &self.queue,
-                &mut encoder,
-                &view_target,
-                self.own_timing.as_mut(),
-            );
+            #[cfg(target_os = "macos")]
+            let spatial_requested = self.world_post.prepare_spatial(&mut encoder);
+            #[cfg(not(target_os = "macos"))]
+            let spatial_requested = false;
+            if spatial_requested {
+                #[cfg(target_os = "macos")]
+                {
+                    // Submit the world and initialized output before Metal 4 accesses them.
+                    self.uploads.finish(&encoder);
+                    self.section_uploads.finish(&encoder);
+                    self.section_copy_bytes = 0;
+                    prior.push(encoder.finish());
+                    let submitted = self
+                        .queue
+                        .submit(std::mem::take(&mut prior))
+                        .ok_or("wgpu spatial producer submission failed")?;
+                    let (group, completion) =
+                        self.world_post
+                            .encode_spatial(&self.device, &self.queue, submitted)?;
+                    encoder = self
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Sunrise frame after MetalFX spatial scaling"),
+                        });
+                    self.world_post.finish_spatial(
+                        &mut encoder,
+                        &view_target,
+                        group,
+                        self.own_timing.as_mut(),
+                    );
+                    // SAFETY: strict gating was enabled before this consumer was encoded.
+                    unsafe { completion.submit(&self.queue, vec![encoder.finish()]) }?;
+                    encoder = self
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Sunrise frame after spatial composite"),
+                        });
+                }
+            } else {
+                self.world_post.finish(
+                    &self.queue,
+                    &mut encoder,
+                    &view_target,
+                    self.own_timing.as_mut(),
+                );
+            }
         }
         if !frame.title {
             self.draw_world_views(
@@ -536,8 +594,14 @@ impl Renderer {
             hand_view_proj,
             pack_tonemap: pack_owns_tone_curve(drawn_pack_hdr),
         };
-        let readback =
-            self.draw_overlay(&mut encoder, frame, &view_target, &target_texture, &overlay);
+        let readback = self.draw_overlay(
+            &mut encoder,
+            frame,
+            &view_target,
+            &target_texture,
+            &overlay,
+            false,
+        );
         if culling && let Some(cull) = &mut self.cull {
             cull.end(&self.device, &mut encoder);
         }
@@ -559,6 +623,7 @@ impl Renderer {
         Ok((
             encoder,
             PostPassResult {
+                prior,
                 readback,
                 target_texture,
                 fg_made,

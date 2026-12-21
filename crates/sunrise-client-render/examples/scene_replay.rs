@@ -252,6 +252,7 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
         settings.taa,
         settings.upscale,
         0.85,
+        false,
     );
     let mut notes = Vec::new();
     let mut note = |what: &str, result: sunrise_client_render::Result<()>| {

@@ -95,6 +95,7 @@ fn a_pack_reads_each_faces_own_block_from_compact_and_wide_terrain() {
     eprintln!("COMPACT_SOURCE_ADAPTER {:?}", adapter.get_info());
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,

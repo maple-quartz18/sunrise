@@ -803,9 +803,7 @@ impl crate::game::ClientGame<'_> {
             let scale =
                 super::frame_autotune::world_scale(&s.sunrise, &self.client.dynamic_resolution);
             super::frame_autotune::apply_world_post(r, &s.sunrise, scale);
-            r.set_frame_generation(
-                s.sunrise.frame_generation != sunrise_client::graphics::FrameGeneration::Off,
-            );
+            r.set_frame_generation(s.sunrise.frame_generation);
             r.set_hdr_lighting(s.sunrise.hdr_lighting);
             // Where it is offered (`Renderer::gpu_culling_offer`); unchanged, it does nothing.
             // Auto has it on while its measurements say so (`GpuCullingAuto`), and starts over

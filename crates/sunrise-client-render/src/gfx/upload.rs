@@ -242,6 +242,7 @@ mod tests {
         };
         let texture = || {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 16,
@@ -317,6 +318,7 @@ mod tests {
         const H: u32 = 40;
         const PADDED: u32 = (W * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: W,

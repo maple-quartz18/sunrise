@@ -354,6 +354,7 @@ fn make_texture(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     match pollster::block_on(out_of_memory.pop()).or(pollster::block_on(validation.pop())) {
         Some(error) => Err(error),
@@ -529,6 +530,7 @@ impl Store {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             texture.as_image_copy(),

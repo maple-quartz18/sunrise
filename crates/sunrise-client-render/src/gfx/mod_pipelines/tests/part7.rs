@@ -62,6 +62,7 @@
         primitives.pipelines.build(&device, &set, None).unwrap();
         let aux = device
             .create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIZE,

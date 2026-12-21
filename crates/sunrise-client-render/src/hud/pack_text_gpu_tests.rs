@@ -223,6 +223,7 @@ fn a_gui_text_shader_is_taken_or_left_the_same_in_every_coverage_mode() {
         return;
     };
     let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 1,

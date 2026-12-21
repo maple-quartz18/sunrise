@@ -35,6 +35,7 @@ impl Gpu {
     pub(super) fn texture(&self, format: T) -> wgpu::TextureView {
         self.device
             .create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("Original depth fixture input"),
                 size: wgpu::Extent3d {
                     width: SIZE[0],

@@ -965,6 +965,7 @@ mod tests {
         let textures: Vec<_> = (0..3)
             .map(|_| {
                 device.create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: size,

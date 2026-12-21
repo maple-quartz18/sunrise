@@ -13,8 +13,8 @@ pub mod screen;
 
 use mod_api::client::widgets::Button;
 use mod_api::{
-    ClientHost, Hooks, RegisterRenderControlsEvent, RegistrationContext, ScreenInitPostEvent,
-    ScreenRenderPostEvent, Text,
+    ClientHost, ClientTickPostEvent, Hooks, RegisterRenderControlsEvent, RegistrationContext,
+    ScreenInitPostEvent, ScreenRenderPostEvent, Text,
 };
 use screen::ScreenState;
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,10 @@ pub fn video_plus_button_rect(screen_rect: [f32; 4]) -> [f32; 4] {
 
 #[mod_api::__subscriptions]
 impl Hooks for VideoPlusMod {
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        screen::apply_pending_rebuild(host, &self.state);
+    }
+
     fn register_render_controls(
         &self,
         _ctx: &RegistrationContext,

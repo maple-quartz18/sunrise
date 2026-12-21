@@ -179,6 +179,7 @@ impl MenuBlur {
                         | wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&Default::default());
                 (texture, view)
@@ -362,6 +363,7 @@ mod tests {
             device,
             queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: extent,
                 mip_level_count: 1,

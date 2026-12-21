@@ -155,6 +155,7 @@ fn pack(
     assert_eq!(post.weather.as_ref().unwrap().name, program);
     let lightmap = device
         .create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,

@@ -25,6 +25,7 @@ fn terrain_fade_reaches_pack_pixels_through_real_instances() {
     eprintln!("terrain fade adapter: {:?}", adapter.get_info());
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let array = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 2,
@@ -192,6 +193,7 @@ fn terrain_tier_reaches_pack_pixels() {
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let array = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 2,
@@ -387,6 +389,7 @@ fn sample(
     // as the pack binds when there is none, its sampler beside it.
     let stand_in = device
         .create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,
@@ -492,6 +495,7 @@ fn sample(
         cache: None,
     });
     let output = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 1,

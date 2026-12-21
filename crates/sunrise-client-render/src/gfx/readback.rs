@@ -50,6 +50,7 @@ impl Readback {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             }));
         }
         self.drawn = true;
@@ -84,6 +85,7 @@ impl Readback {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             self.finished = Some(texture.clone());
             texture
@@ -150,6 +152,7 @@ impl Readback {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target = copy.create_view(&Default::default());
         self.blit(device, encoder, frame, &target, format);
@@ -187,6 +190,7 @@ mod tests {
 
     fn texture(device: &wgpu::Device, usage: wgpu::TextureUsages) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 70,

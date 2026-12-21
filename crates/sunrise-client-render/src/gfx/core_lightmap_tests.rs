@@ -68,6 +68,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// A 16x16 light texture to draw into.
 fn target(device: &wgpu::Device) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: 16,

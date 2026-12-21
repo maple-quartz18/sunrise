@@ -136,6 +136,7 @@ void main() {
         primitives.pipelines.build(&device, &set, None).unwrap();
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIZE,
@@ -247,6 +248,7 @@ void main() {
             assert_eq!(filterable, features == feature);
             eprintln!("R32Float device enabled FLOAT32_FILTERABLE={filterable}");
             let texture = device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 2,
@@ -462,6 +464,7 @@ void main() {
 
         let texture = |size, mip_level_count, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: size,
@@ -661,6 +664,7 @@ void main() {
         let unused_view = || {
             device
                 .create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width: 1,
@@ -802,6 +806,7 @@ void main() {
             return;
         };
         let depth = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("Depth to sample"),
             size: wgpu::Extent3d {
                 width: 4,

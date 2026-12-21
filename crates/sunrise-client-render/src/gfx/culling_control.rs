@@ -65,6 +65,22 @@ impl Renderer {
     pub fn gpu_frame(&self) -> bool {
         self.gpu_frame
     }
+    /// Whether this frame completed Metal-Rust Metal 4 culling computation.
+    pub fn metal4_culling_frame(&self) -> bool {
+        self.metal4_culling_frame
+    }
+    /// Whether native Metal 4 interop passed its device probe.
+    pub fn metal4_culling_available(&self) -> bool {
+        self.metal4_culling_available
+    }
+    /// Whether this frame completed Metal-Rust Metal 4 terrain indirect draws.
+    pub fn metal4_terrain_frame(&self) -> bool {
+        self.metal4_terrain_frame
+    }
+    /// Whether this frame executed GPU-generated Metal 4 indirect commands.
+    pub fn metal4_icb_frame(&self) -> bool {
+        self.metal4_icb_frame
+    }
     /// Of the sections GPU culling keeps records of, those it leaves to the CPU
     /// while they fade (`SectionGpu::gpu_fading`); `None` while it is off.
     pub fn gpu_fading(&self) -> Option<u32> {
@@ -85,6 +101,9 @@ impl Renderer {
                 forget_records(&mut self.sections, self.layout.sections());
             }
             self.gpu_frame = false;
+            self.metal4_culling_frame = false;
+            self.metal4_terrain_frame = false;
+            self.metal4_icb_frame = false;
             return Ok(());
         }
         if self.gpu_culling.is_some() {

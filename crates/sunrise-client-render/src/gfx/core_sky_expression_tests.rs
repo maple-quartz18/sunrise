@@ -37,6 +37,7 @@ fn pixel(
     const SIZE: u32 = 16;
     let target = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,

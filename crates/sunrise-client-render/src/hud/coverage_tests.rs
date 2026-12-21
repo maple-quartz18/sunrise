@@ -157,6 +157,7 @@ impl Gpu {
         let atlas = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 2,
@@ -191,6 +192,7 @@ impl Gpu {
 
     fn texture(&self, format: wgpu::TextureFormat) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 4,

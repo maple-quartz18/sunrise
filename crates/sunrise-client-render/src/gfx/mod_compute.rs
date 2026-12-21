@@ -899,6 +899,7 @@ mod tests {
             Some(wgpu::TextureFormat::Rgba8Unorm)
         );
         let texture = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("image"),
             size: wgpu::Extent3d {
                 width: 8,

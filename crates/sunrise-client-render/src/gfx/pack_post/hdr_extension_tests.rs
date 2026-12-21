@@ -63,6 +63,7 @@ fn final_pack(served: &str, plain: &str, hdr: Option<Tonemap>) -> Post {
 
 pub(super) fn texture(gpu: &Fixture, size: [u32; 2], format: T) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: Some("HDR extension fixture"),
         size: wgpu::Extent3d {
             width: size[0],

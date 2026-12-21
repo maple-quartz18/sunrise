@@ -28,6 +28,7 @@
     "sunrise-client-lib": "engine",
     "sunrise-client-gameplay": "engine",
     "sunrise-client-render": "engine",
+    "sunrise-metalfx": "engine",
     "sunrise-render-core": "engine",
     "sunrise-command": "engine",
     "sunrise-connected": "engine",

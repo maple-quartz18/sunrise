@@ -2992,9 +2992,13 @@ mod tests {
         // A label one pixel too wide waits the floor of three seconds.
         assert_eq!(scroll_position(1.0, 1_500), 0.0);
         assert_eq!(scroll_position(1.0, 0), 1.0);
-        // Java `Math.sin`/`Math.cos` give 7.745040016214215 for overflow 149 at
-        // 176 938 ms; the host's trig gives ...223, so the old formula fails.
-        assert_eq!(scroll_position(149.0, 176_938), 7.745040016214215);
+        // HotSpot uses different trigonometric implementations on ARM64 and x86-64.
+        let expected = if cfg!(target_arch = "aarch64") {
+            7.745040016214223
+        } else {
+            7.745040016214215
+        };
+        assert_eq!(scroll_position(149.0, 176_938), expected);
         for ms in 0..40_000 {
             let offset = scroll_position(overflow, ms);
             assert!((0.0..=40.0).contains(&offset), "{ms} ms: {offset}");

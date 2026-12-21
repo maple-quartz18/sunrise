@@ -90,6 +90,7 @@ fn software_frame_lit(
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let texture = |width, height, format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width,
@@ -976,6 +977,7 @@ fn scrgb_center(instanced: bool, light: u32) -> std::result::Result<f32, String>
     }
     hdr.keep_world(&mut encoder, None);
     let target = frame.device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: frame.color.size(),
         mip_level_count: 1,
@@ -1159,6 +1161,7 @@ fn render_pack_with(
     let texture = |size: u32, format| {
         device
             .create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("Original owner probe"),
                 size: wgpu::Extent3d {
                     width: size,
@@ -1552,6 +1555,7 @@ mod scrgb {
 
         let tex = |w, h, fmt, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: w,
@@ -2129,6 +2133,7 @@ pub fn render_hud_frames_on_renderer(
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let make = |width, height, format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width,
@@ -2348,6 +2353,7 @@ pub fn render_entity_world(draw: EntityWorldDraw<'_>) -> std::result::Result<Vec
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let texture = |width, height, format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width,
@@ -3141,6 +3147,7 @@ mod dynamic_quads {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIZE,

@@ -44,6 +44,7 @@ sunrise-client-render gfx::frame_gen::hdr_tests::hdr_output_shows_a_made_frame_a
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_the_view_halfway_with_the_camera lib daily gpu
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_what_has_its_own_motion_vectors_halfway lib daily gpu
 sunrise-client-render gfx::frame_gen::interpolation::tests::moves_what_the_optical_flow_follows_halfway lib daily gpu
+sunrise-client-render gfx::frame_gen::motion::tests::hdr_translucent_item_keeps_motion_without_depth_write lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::new_runs_write_w_only_when_asked lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::tracks_each_entity_by_id lib daily gpu
 sunrise-client-render gfx::frame_gen::motion::tests::translucent_items_need_the_atlas lib daily gpu
@@ -69,6 +70,7 @@ sunrise-client-render gfx::hdr::tests::the_hud_lays_over_the_worlds_light_by_its
 sunrise-client-render gfx::hdr::tests::the_menu_blur_keeps_the_light_it_blurs lib daily gpu
 sunrise-client-render gfx::hdr::tests::the_tone_curve_maps_the_scene_peak_onto_the_display lib daily gpu
 sunrise-client-render gfx::hdr::tests::the_writers_light_is_the_same_on_every_display_but_the_suns_disc lib daily gpu
+sunrise-client-render gfx::hdr::tests::tone_curve_can_write_a_separate_interpolation_input lib daily gpu
 sunrise-client-render gfx::hdr::written_tests::actual_oit_additive_adds_converted_light_without_coverage lib daily gpu
 sunrise-client-render gfx::hdr::written_tests::actual_oit_cloud_writes_its_own_light lib daily gpu
 sunrise-client-render gfx::hdr::written_tests::actual_oit_particle_writes_its_own_light lib daily gpu

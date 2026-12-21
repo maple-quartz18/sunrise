@@ -324,6 +324,7 @@ fn retained_gpu_draw_matches_transient_additive_draw() {
     };
     let texture = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size,
             mip_level_count: 1,
@@ -338,6 +339,7 @@ fn retained_gpu_draw_matches_transient_additive_draw() {
         .create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 1,
@@ -608,6 +610,7 @@ fn bolt_through_the_atlas_white_sprite_is_fully_drawn() {
             .create_texture_with_data(
                 &queue,
                 &wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: wgpu::Extent3d {
                         width,
@@ -682,6 +685,7 @@ fn bolt_through_the_atlas_white_sprite_is_fully_drawn() {
         let mut encoder = device.create_command_encoder(&Default::default());
         renderer.prepare(&device, &mut uploads, &mut encoder, &input, DVec3::ZERO);
         let color = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: extent,
             mip_level_count: 1,

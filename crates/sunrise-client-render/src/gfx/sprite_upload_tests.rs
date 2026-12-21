@@ -195,6 +195,7 @@ fn sprite_split_follows_the_adapters_layer_limit() {
 #[test]
 fn metal_uses_a_conservative_default_split_but_respects_overrides() {
     let mut info = wgpu::AdapterInfo {
+        queue_families: Vec::new(),
         name: "test adapter".into(),
         vendor: 0,
         device: 0,
@@ -229,6 +230,7 @@ fn metal_uses_a_conservative_default_split_but_respects_overrides() {
 #[test]
 fn broken_haswell_vulkan_detects_haswell_and_leaves_ivy_bridge() {
     let mut info = wgpu::AdapterInfo {
+        queue_families: Vec::new(),
         name: "Intel(R) HD Graphics 4400 (HSW GT2)".into(),
         vendor: 0x8086,
         device: 0x0a16,

@@ -70,6 +70,7 @@ mod tests {
 
     fn adapter(backend: wgpu::Backend, device_type: wgpu::DeviceType) -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
+            queue_families: Vec::new(),
             name: "Intel(R) Iris(R) Xe Graphics".into(),
             vendor: 0x8086,
             device: 0x9a49,

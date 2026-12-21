@@ -89,6 +89,7 @@ fn shown(
         hdr.capture(device, queue, &mut encoder, true).unwrap()
     } else {
         let image = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: frame.size(),
             mip_level_count: 1,

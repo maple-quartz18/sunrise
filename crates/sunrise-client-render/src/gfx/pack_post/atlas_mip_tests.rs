@@ -39,6 +39,7 @@ fn pack() -> Post {
 /// A 4x4 atlas whose first level is black and second white.
 fn atlas(gpu: &Fixture) -> wgpu::TextureView {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: Some("Original two-level atlas"),
         size: wgpu::Extent3d {
             width: 4,

@@ -34,6 +34,8 @@ pub enum UpscalingMode {
     Performance,
     /// Ultra Performance tier.
     UltraPerformance,
+    /// MetalFX spatial upscaling (2x), independent of temporal history.
+    MetalFxSpatial,
 }
 
 /// Frame interpolation mode.
@@ -45,6 +47,8 @@ pub enum FrameGenerationMode {
     Off,
     /// AMD FidelityFX Super Resolution 3.1 frame interpolation.
     Fsr31,
+    /// Apple MetalFX frame interpolation.
+    MetalFx,
 }
 
 /// GPU terrain culling mode.
@@ -166,6 +170,10 @@ pub enum HdrOutputOption {
 #[non_exhaustive]
 // no wire: local client renderer capability snapshot.
 pub struct RenderControlCapabilities {
+    /// Whether the active device supports Metal 4 frame interpolation.
+    pub metalfx_frame_generation: bool,
+    /// Whether the active device and frame format support Metal 4 spatial scaling.
+    pub metalfx_spatial_scaling: bool,
     /// Whether GPU terrain culling is offered on the current device, and why if not.
     pub gpu_culling: GpuCullingSupport,
     /// Whether translucent quad batching is offered on the current device.
@@ -211,7 +219,7 @@ pub struct RenderControlsState {
     pub upscaling_sharpness: u8,
     /// Screenshot supersampling multiplier (`1`, `2`, `4`, or `8`).
     pub screenshot_quality: u8,
-    /// Frame interpolation mode (`Off` or `Fsr31`).
+    /// Frame interpolation mode.
     pub frame_generation: FrameGenerationMode,
     /// Max chunk mesh uploads per frame (`0` = unlimited).
     pub chunk_updates: u16,

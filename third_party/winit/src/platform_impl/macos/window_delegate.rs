@@ -649,6 +649,23 @@ fn new_window(
         // explicitly make the view layer-backed up front so that AppKit doesn't do it
         // itself and break the association with its context.
         if unsafe { NSAppKitVersionNumber }.floor() > NSAppKitVersionNumber10_12 {
+            // Let the HUD anchor its configuration popover to the game view.
+            // raw-window-metal reuses a CAMetalLayer if one is already installed.
+            // SAFETY: AppKit creates the view on the main thread. The defaults
+            // getter returns BOOL and NSView retains its layer via setLayer:.
+            unsafe {
+                let defaults: Retained<AnyObject> =
+                    msg_send_id![objc2::class!(NSUserDefaults), standardUserDefaults];
+                let enabled: bool = objc2::msg_send![
+                    &*defaults, boolForKey: ns_string!("MetalForceHudEnabled")
+                ];
+                if enabled || std::env::var_os("MTL_HUD_ENABLED").is_some_and(|v| v == "1") {
+                    if let Some(class) = objc2::runtime::AnyClass::get("CAMetalLayer") {
+                        let layer: Retained<AnyObject> = msg_send_id![class, new];
+                        let _: () = objc2::msg_send![&*view, setLayer: &*layer];
+                    }
+                }
+            }
             view.setWantsLayer(true);
         }
 

@@ -508,6 +508,7 @@ impl Hdr {
                     format,
                     usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let frame = texture(
@@ -568,7 +569,8 @@ impl Hdr {
                         })
                     };
                     [
-                        group(&l.tonemap.0, &[entry(1, &world), params.clone()]),
+                        self.tonemap_binding(device, &world)
+                            .expect("layered HDR was checked above"),
                         group(&l.keep.0, &[entry(0, &frame)]),
                         group(
                             &l.composite.0,
@@ -686,6 +688,7 @@ impl Hdr {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self::draw(
             encoder,
@@ -710,6 +713,50 @@ impl Hdr {
         }
     }
 
+    /// Bind a distinct world texture to the same tone curve used by the HDR
+    /// frame. The texture and destination of `tonemap_into` must not alias.
+    pub(super) fn tonemap_binding(
+        &self,
+        device: &wgpu::Device,
+        world: &wgpu::TextureView,
+    ) -> Option<wgpu::BindGroup> {
+        let layered = self.layered.as_ref()?;
+        Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Sunrise HDR tone curve input"),
+            layout: &layered.tonemap.0,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(world),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: layered.params.as_entire_binding(),
+                },
+            ],
+        }))
+    }
+
+    /// Encode the HDR tone curve into a separate frame-format target.
+    pub(super) fn tonemap_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        group: &wgpu::BindGroup,
+        target: &wgpu::TextureView,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        if let Some(layered) = &self.layered {
+            Self::draw(
+                encoder,
+                &layered.tonemap.1,
+                group,
+                target,
+                "HDR tone curve",
+                timing,
+            );
+        }
+    }
+
     /// On the layered frame, after the post effects and before the camera overlays: the tone
     /// curve eases the light into the peak (`fs_tonemap`).
     pub fn tonemap(
@@ -717,7 +764,7 @@ impl Hdr {
         encoder: &mut wgpu::CommandEncoder,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let (Some(l), Some(t)) = (&self.layered, &self.targets) else {
+        let (Some(_), Some(t)) = (&self.layered, &self.targets) else {
             return;
         };
         let Some([group, ..]) = &t.passes else {
@@ -729,14 +776,7 @@ impl Hdr {
             t.frame.size(),
         );
         let view = t.frame.create_view(&Default::default());
-        Self::draw(
-            encoder,
-            &l.tonemap.1,
-            group,
-            &view,
-            "HDR tone curve",
-            timing,
-        );
+        self.tonemap_into(encoder, group, &view, timing);
     }
 
     /// On the layered frame: the picture so far (`fs_composite`), as the frame stores light,
@@ -929,6 +969,7 @@ impl Hdr {
             format: Output::Pq.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let group = self.group(
             device,
@@ -1009,7 +1050,7 @@ impl Hdr {
     }
 
     /// hdr.wgsl's `Params`.
-    fn params(&self, world: bool, pq: bool) -> [f32; 20] {
+    pub(super) fn params(&self, world: bool, pq: bool) -> [f32; 20] {
         let paper = self.paper_white.max(1.0);
         let c = self.calibration;
         let mut params = [0.0; 20];
@@ -1102,6 +1143,7 @@ fn logo_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
                 format: wgpu::TextureFormat::R8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &mask,
@@ -1314,6 +1356,49 @@ var<private> params: ReferenceParams;
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn tone_curve_can_write_a_separate_interpolation_input() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = gpu() else { return };
+        let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+        let frame = hdr.frame(&device, [1, 1]);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
+            label: Some("HDR interpolation input"),
+            size: frame.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: F::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let binding = hdr
+            .tonemap_binding(&device, &frame.create_view(&Default::default()))
+            .unwrap();
+        for color in [[0.4, 0.2, 0.1, 1.0], [2.0, 1.5, 0.5, 1.0]] {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            fill(&mut encoder, &frame, color);
+            hdr.begin(&queue, true);
+            hdr.tonemap_into(
+                &mut encoder,
+                &binding,
+                &target.create_view(&Default::default()),
+                None,
+            );
+            hdr.tonemap(&mut encoder, None);
+            let separate = texel(&device, &queue, encoder, &target);
+            let existing = texel(
+                &device,
+                &queue,
+                device.create_command_encoder(&Default::default()),
+                &frame,
+            );
+            assert_eq!(separate, existing, "color {color:?}");
+        }
     }
 
     /// Clears all of `texture` to `color`.
@@ -1854,6 +1939,7 @@ struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: 
                 hdr.capture(&device, &queue, &mut encoder, true).unwrap()
             } else {
                 device.create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: None,
                     size: frame.size(),
                     mip_level_count: 1,
@@ -1935,6 +2021,7 @@ struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: 
             let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, output, true, None);
             (hdr.paper_white, hdr.peak) = (paper as f32, peak as f32);
             let target = device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 1,
@@ -2184,6 +2271,7 @@ struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: 
         };
         let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
         let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,
@@ -2243,6 +2331,7 @@ struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: 
         let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba8Unorm, Output::ScRgb, false, None);
         (hdr.paper_white, hdr.peak) = (200.0, 300.0);
         let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,

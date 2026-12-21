@@ -102,6 +102,7 @@ use crate::gfx::static_entity_shader;
 
 fn adapter(device_type: wgpu::DeviceType) -> wgpu::AdapterInfo {
     wgpu::AdapterInfo {
+        queue_families: Vec::new(),
         name: "test adapter".into(),
         vendor: 0,
         device: 0,
@@ -143,9 +144,9 @@ fn translucent_batching_is_offered_with_indirect_multi_draws_except_on_opengl() 
     assert!(!batchable(&gl, true));
 }
 
-/// GPU culling is offered where the device draws counts the GPU wrote and runs compute
-/// shaders with storage buffers enough, where Translucent Batching is (indirect
-/// multi-draws that aren't OpenGL's) and vanilla frames are never drawn flat, and never
+/// GPU culling is offered where the device draws counts the GPU wrote, or where Metal can
+/// execute fixed-capacity indirect draws, and runs compute shaders with storage buffers
+/// enough, where Translucent Batching is (indirect multi-draws that aren't OpenGL's) and vanilla frames are never drawn flat, and never
 /// on Intel Gen11/Gen12's Vulkan driver, whose draws read instance-rate origins from the
 /// wrong first instance, even with flat draws off there, nor on DX12 with flat page
 /// groups, whose count draws leave the base vertex out of the pulled pipelines'
@@ -157,10 +158,13 @@ fn gpu_culling_is_offered_where_counts_are_drawn_and_vanilla_never_draws_flat() 
     gl.backend = wgpu::Backend::Gl;
     let mut dx12 = adapter(wgpu::DeviceType::DiscreteGpu);
     dx12.backend = wgpu::Backend::Dx12;
+    let mut metal = adapter(wgpu::DeviceType::IntegratedGpu);
+    metal.backend = wgpu::Backend::Metal;
     let mut intel = adapter(wgpu::DeviceType::IntegratedGpu);
     (intel.vendor, intel.device) = (0x8086, 0x9a49); // Tiger Lake
     let counts = wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     let compute = wgpu::DownlevelFlags::COMPUTE_SHADERS;
+    let metal_indirect = compute | wgpu::DownlevelFlags::INDIRECT_EXECUTION;
     let storage = |buffers| wgpu::Limits {
         max_storage_buffers_per_shader_stage: buffers,
         ..Default::default()
@@ -192,6 +196,40 @@ fn gpu_culling_is_offered_where_counts_are_drawn_and_vanilla_never_draws_flat() 
     assert!(!offered(&intel, counts, compute, 8, true, None));
     assert!(offered(&dx12, counts, compute, 8, true, None));
     assert!(!offered(&dx12, counts, compute, 8, true, Some(usize::MAX)));
+    // Metal has ordinary indirect draws and compute, but does not expose GPU-written draw counts.
+    assert!(offered(
+        &metal,
+        wgpu::Features::empty(),
+        metal_indirect,
+        8,
+        true,
+        None
+    ));
+    // GPU-culling frames skip Metal's flat index-list path and draw the pages directly.
+    assert!(offered(
+        &metal,
+        wgpu::Features::empty(),
+        metal_indirect,
+        8,
+        true,
+        Some(0)
+    ));
+    assert!(!offered(
+        &metal,
+        wgpu::Features::empty(),
+        compute,
+        8,
+        true,
+        None
+    ));
+    assert!(!offered(
+        &metal,
+        wgpu::Features::empty(),
+        metal_indirect,
+        7,
+        true,
+        None
+    ));
     // The settings offer it there, but not on a software adapter (WARP, lavapipe),
     // whose pass would run on the CPU, and they say why not on DX12 with flat page groups.
     use crate::graphics::GpuCullingOffer as O;
@@ -962,6 +1000,7 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
                 &mut hlsl,
                 &naga::back::hlsl::Options::default(),
                 &naga::back::hlsl::PipelineOptions {
+                    multisampled: false,
                     entry_point: Some((entry.stage, entry.name.clone())),
                 },
             )
@@ -980,8 +1019,6 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
                 let mut glsl = String::new();
                 let glsl_result = naga::back::glsl::Writer::new(
                     &mut glsl,
-                    &module,
-                    &info,
                     &naga::back::glsl::Options {
                         version: naga::back::glsl::Version::Desktop(version),
                         ..Default::default()
@@ -993,7 +1030,7 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
                     },
                     Default::default(),
                 )
-                .and_then(|mut w| w.write());
+                .write(&module, &info);
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if let Err(e) = glsl_result {
                     glsl_failed.push(format!(
@@ -1087,6 +1124,7 @@ fn plain_solid_shaders_translate_for_every_backend() {
             &mut hlsl,
             &Default::default(),
             &naga::back::hlsl::PipelineOptions {
+                multisampled: false,
                 entry_point: Some((stage, entry.to_owned())),
             },
         )
@@ -1095,8 +1133,6 @@ fn plain_solid_shaders_translate_for_every_backend() {
         let mut glsl = String::new();
         naga::back::glsl::Writer::new(
             &mut glsl,
-            &module,
-            &info,
             &naga::back::glsl::Options {
                 version: naga::back::glsl::Version::Desktop(330),
                 ..Default::default()
@@ -1108,7 +1144,7 @@ fn plain_solid_shaders_translate_for_every_backend() {
             },
             Default::default(),
         )
-        .and_then(|mut w| w.write())
+        .write(&module, &info)
         .unwrap_or_else(|e| panic!("{entry}: {e}"));
     }
 }

@@ -127,6 +127,7 @@ fn stage_fixture(files: Vec<(String, String)>) -> StageFixture {
     let atlas = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("Mod stage white atlas"),
             size: wgpu::Extent3d {
                 width: 1,

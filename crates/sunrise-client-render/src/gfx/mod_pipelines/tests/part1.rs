@@ -186,6 +186,7 @@ void main() {
     ) -> impl Fn(u32, u32) -> [f32; 4] + use<> {
         let texture = |size: u32, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: size,

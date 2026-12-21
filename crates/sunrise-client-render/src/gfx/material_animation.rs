@@ -293,6 +293,7 @@ mod tests {
                 &device,
                 &queue,
                 &wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: Some(label),
                     size: wgpu::Extent3d {
                         width: 2,

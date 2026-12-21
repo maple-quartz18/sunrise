@@ -205,6 +205,7 @@ impl Fixture {
     fn texture(&self, size: [u32; 2], format: T) -> wgpu::TextureView {
         self.device
             .create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("Original post destination fixture"),
                 size: wgpu::Extent3d {
                     width: size[0],

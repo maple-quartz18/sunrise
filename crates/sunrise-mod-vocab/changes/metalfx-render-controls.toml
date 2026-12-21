@@ -1,0 +1,3 @@
+ids = ["type:UpscalingMode.MetalFxSpatial", "type:FrameGenerationMode.MetalFx"]
+why = "MetalFX adds variants to the renderer's public upscaling and frame generation enums."
+migrate = "Handle the MetalFxSpatial and MetalFx variants when matching renderer control values."

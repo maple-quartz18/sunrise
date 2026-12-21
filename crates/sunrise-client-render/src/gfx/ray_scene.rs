@@ -291,6 +291,8 @@ impl RayScene {
                 ],
                 first_quad,
                 0xff,
+                0,
+                wgpu::AccelerationStructureInstanceFlags::empty(),
             ));
             n += 1;
         }

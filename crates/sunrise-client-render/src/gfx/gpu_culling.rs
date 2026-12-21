@@ -1,8 +1,9 @@
 //! GPU culling: the frame's near solid sections culled and their draws listed
-//! by a compute pass, and drawn with one `multi_draw_indexed_indirect_count`
-//! per arena page, where the device can draw a count the GPU wrote
-//! (`MULTI_DRAW_INDIRECT_COUNT`: DX12, Vulkan 1.2 or
-//! `VK_KHR_draw_indirect_count`). Walking those sections on the CPU, listing a
+//! by a compute pass, and drawn with one count-based indirect draw per arena
+//! page where the device can draw a count the GPU wrote. On Metal, which has
+//! indirect execution but not GPU-written draw counts, a compute pass clears
+//! the compacted list's unused tail and the renderer issues its fixed capacity
+//! of indirect draws; zero-count entries are no-ops. Walking those sections on the CPU, listing a
 //! few draws per section by the sides it shows the eye and grouping them by
 //! page costs the render thread time in proportion to the sections in view.
 //!
@@ -665,14 +666,15 @@ pub(super) fn keeps(params: &Params, words: &[u32], record: &Record) -> bool {
     in_frustum(params, words, c, test_box)
 }
 
-/// Whether GPU culling is offered: where the device draws a count the GPU wrote
-/// and runs compute shaders, where its multi-draws offset instance-rate origins
-/// by each draw's first instance (`multi_draw`; Intel Gen11/Gen12's Vulkan
-/// driver gets that wrong, `flat::is_broken_intel_vulkan`, tested here too for
-/// when flat draws are off), where Translucent Batching is
-/// (`translucent_batchable`), and where vanilla frames never draw flat (flat
-/// draws off, or for a shader pack's terrain alone): flat draws copy the CPU's
-/// lists.
+/// Whether GPU culling is offered: where the device draws a count the GPU wrote,
+/// or Metal can execute a fixed capacity of indirect draws, and runs compute
+/// shaders; where its multi-draws offset instance-rate origins by each draw's
+/// first instance (`multi_draw`; Intel Gen11/Gen12's Vulkan driver gets that
+/// wrong, `flat::is_broken_intel_vulkan`, tested here too for when flat draws
+/// are off); where Translucent Batching is (`translucent_batchable`); and where
+/// flat lists are not required by the selected frame path. Metal's GPU-culling
+/// frame path suppresses flattening and binds the underlying page groups
+/// directly, so it remains compatible with an available flat pipeline.
 pub(super) fn supported(
     info: &wgpu::AdapterInfo,
     features: wgpu::Features,
@@ -681,9 +683,14 @@ pub(super) fn supported(
     multi_draw: bool,
     flat_min_sections: Option<usize>,
 ) -> bool {
+    let count_draws = features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+    let fixed_indirect_draws = info.backend == wgpu::Backend::Metal
+        && downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+    let flat_compatible = flat_min_sections.is_none_or(|min| min == usize::MAX)
+        || info.backend == wgpu::Backend::Metal;
     super::translucent_batchable(info, multi_draw)
-        && flat_min_sections.is_none_or(|min| min == usize::MAX)
-        && features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        && flat_compatible
+        && (count_draws || fixed_indirect_draws)
         && downlevel.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
         // The pass binds 8, the last cave culling's graph.
         && limits.max_storage_buffers_per_shader_stage >= 8
@@ -906,7 +913,7 @@ struct BoxTest {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     group: Option<wgpu::BindGroup>,
-    phase2: [wgpu::ComputePipeline; 3],
+    phase2: [wgpu::ComputePipeline; 4],
 }
 
 impl BoxTest {
@@ -998,7 +1005,7 @@ impl BoxTest {
             bind_group_layouts: &compute_layouts,
             ..Default::default()
         });
-        let phase2 = ["count2", "scan2", "scatter2"].map(|entry| {
+        let phase2 = ["count2", "scan2", "scatter2", "pad_draws2"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("GPU culling phase 2"),
                 layout: Some(&compute_layout),
@@ -1044,8 +1051,11 @@ impl BoxTest {
 pub(crate) struct GpuCulling {
     /// What its pass's timing is called.
     label: &'static str,
-    /// `gpu_culling.wgsl`'s entry points: apply, cull, scan, scatter.
-    pipelines: [wgpu::ComputePipeline; 4],
+    /// `gpu_culling.wgsl`'s entry points: apply, cull, scan, scatter, pad_draws.
+    pipelines: [wgpu::ComputePipeline; 5],
+    /// Whether this backend can consume the GPU-written draw count. Metal
+    /// instead clears unused arguments and executes each page's fixed capacity.
+    count_draws: bool,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     sections: Grown,
@@ -1139,7 +1149,7 @@ impl GpuCulling {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipelines = ["apply", "cull", "scan", "scatter"].map(|entry| {
+        let pipelines = ["apply", "cull", "scan", "scatter", "pad_draws"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("GPU culling"),
                 layout: Some(&pipeline_layout),
@@ -1155,14 +1165,23 @@ impl GpuCulling {
             return None;
         }
         let test = test.and_then(|color| BoxTest::new(device, color, &layout));
-        Self::with_buffers(device, pipelines, layout, test)
+        Self::with_buffers(
+            device,
+            pipelines,
+            layout,
+            test,
+            device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
+        )
     }
 
     fn with_buffers(
         device: &wgpu::Device,
-        pipelines: [wgpu::ComputePipeline; 4],
+        pipelines: [wgpu::ComputePipeline; 5],
         layout: wgpu::BindGroupLayout,
         test: Option<BoxTest>,
+        count_draws: bool,
     ) -> Option<Self> {
         use wgpu::BufferUsages as U;
         let readbacks = (0..READBACKS)
@@ -1184,6 +1203,7 @@ impl GpuCulling {
         Some(Self {
             label: "GPU culling",
             pipelines,
+            count_draws,
             layout,
             params: try_create(
                 device,
@@ -1220,13 +1240,13 @@ impl GpuCulling {
                 device,
                 "GPU culling draws",
                 4096 * 20,
-                U::STORAGE | U::INDIRECT | TEST_READ,
+                U::STORAGE | U::INDIRECT | U::COPY_DST | TEST_READ,
             )?,
             origins: Grown::new(
                 device,
                 "GPU culling origins",
                 1024 * 16,
-                U::VERTEX | U::STORAGE | TEST_READ,
+                U::VERTEX | U::STORAGE | U::COPY_DST | TEST_READ,
             )?,
             // Kept when it grows (`reserve_keeping`): it holds the stamps.
             runs: Grown::new(
@@ -1493,30 +1513,142 @@ impl GpuCulling {
         })
     }
 
-    /// The pass, after `prepare`: the changed records into the table, then the
-    /// draws of the sections it keeps.
+    /// Workgroup counts for the five terrain culling stages.
+    fn dispatch_groups(&self) -> [[u32; 3]; 5] {
+        let blocks = self.ids.div_ceil(WORKGROUP);
+        let rows = [blocks.min(ROW), blocks.div_ceil(ROW), 1];
+        let max_draws = self
+            .pages
+            .iter()
+            .map(|page| page.2)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        [
+            [self.n_updates.div_ceil(WORKGROUP), 1, 1],
+            rows,
+            [self.pass_pages, 1, 1],
+            rows,
+            [self.pass_pages, max_draws.div_ceil(256), 1],
+        ]
+    }
+
+    /// The same live resources and dispatch dimensions for the Metal 4 bridge.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_inputs(
+        &self,
+    ) -> Option<(
+        [&wgpu::Buffer; 9],
+        Vec<sunrise_metalfx::metal4_culling::Stage<'_>>,
+    )> {
+        use sunrise_metalfx::metal4_culling::Stage;
+        if self.group.is_none() || self.ids == 0 {
+            return None;
+        }
+        let buffers = [
+            &self.params,
+            &self.sections.buffer,
+            &self.tables.buffer,
+            &self.updates.buffer,
+            &self.counts.buffer,
+            &self.draws.buffer,
+            &self.origins.buffer,
+            &self.runs.buffer,
+            &self.reach.buffer,
+        ];
+        let groups = self.dispatch_groups();
+        let count = if self.count_draws { 4 } else { 5 };
+        let stages = self
+            .pipelines
+            .iter()
+            .zip(groups)
+            .take(count)
+            .map(|(pipeline, groups)| Stage { pipeline, groups })
+            .collect();
+        Some((buffers, stages))
+    }
+
+    /// Initialize GPU-written buffers in wgpu before handing them to Metal 4.
+    #[cfg(target_os = "macos")]
+    pub(super) fn initialize_metal4_outputs(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.draws.buffer, 0, None);
+        encoder.clear_buffer(&self.origins.buffer, 0, None);
+        // This experimental path is limited to non-occluding frames; no
+        // cross-frame visibility stamps need to survive this clear.
+        encoder.clear_buffer(&self.runs.buffer, 0, None);
+    }
+
+    /// The exact page ranges and buffers used by the regular indirect terrain draw.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_draw_inputs<'a>(
+        &'a self,
+        arena: &'a Arena,
+        group: impl Fn(u32) -> Option<&'a wgpu::BindGroup>,
+    ) -> (
+        &'a wgpu::Buffer,
+        &'a wgpu::Buffer,
+        Vec<sunrise_metalfx::metal4_terrain::Page<'a>>,
+    ) {
+        let pages = self
+            .pages
+            .iter()
+            .map(
+                |&(page, first, count)| sunrise_metalfx::metal4_terrain::Page {
+                    vertices: arena.buffer(page),
+                    group: group(page),
+                    first,
+                    count,
+                },
+            )
+            .collect();
+        (&self.draws.buffer, &self.origins.buffer, pages)
+    }
+
+    /// A native draw is reported only when at least one indirect slot is encoded.
+    #[cfg(target_os = "macos")]
+    pub(super) fn metal4_has_draws(&self) -> bool {
+        self.pages.iter().any(|&(_, _, count)| count != 0)
+    }
+
+    /// Dispatch the changed records and the draws of sections kept by culling.
     pub fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, timing: Option<&mut PassTiming>) {
         let Some(group) = self.group.as_ref().filter(|_| self.ids > 0) else {
             return;
         };
-        let [apply, cull, scan, scatter] = &self.pipelines;
-        let blocks = self.ids.div_ceil(WORKGROUP);
-        let rows = [blocks.min(ROW), blocks.div_ceil(ROW)];
-        let updates = [self.n_updates.div_ceil(WORKGROUP), 1];
+        let [apply, cull, scan, scatter, pad] = &self.pipelines;
+        let [updates, rows, pages, _, pad_groups] = self.dispatch_groups().map(|g| [g[0], g[1]]);
         let (mut apply, mut cull) = (step(group, apply, updates), step(group, cull, rows));
-        let pages = [self.pass_pages, 1];
-        let (mut scan, mut scatter) = (step(group, scan, pages), step(group, scatter, rows));
-        compute_parts(
-            encoder,
-            timing,
-            self.label,
-            &mut [
-                ("apply", &mut apply),
-                ("cull", &mut cull),
-                ("scan", &mut scan),
-                ("scatter", &mut scatter),
-            ],
+        let (mut scan, mut scatter, mut pad) = (
+            step(group, scan, pages),
+            step(group, scatter, rows),
+            step(group, pad, pad_groups),
         );
+        if self.count_draws {
+            compute_parts(
+                encoder,
+                timing,
+                self.label,
+                &mut [
+                    ("apply", &mut apply),
+                    ("cull", &mut cull),
+                    ("scan", &mut scan),
+                    ("scatter", &mut scatter),
+                ],
+            );
+        } else {
+            compute_parts(
+                encoder,
+                timing,
+                self.label,
+                &mut [
+                    ("apply", &mut apply),
+                    ("cull", &mut cull),
+                    ("scan", &mut scan),
+                    ("scatter", &mut scatter),
+                    ("pad_draws", &mut pad),
+                ],
+            );
+        }
     }
 
     /// The kept sections' solid draws, a count draw per page, with the quad
@@ -1539,13 +1671,17 @@ impl GpuCulling {
             if let Some(group) = group(page) {
                 pass.set_bind_group(1, group, &[]);
             }
-            pass.multi_draw_indexed_indirect_count(
-                &self.draws.buffer,
-                u64::from(first) * 20,
-                &self.counts.buffer,
-                (STATS + phase * u64::from(self.pass_pages) + u64::from(page)) * 4,
-                size,
-            );
+            if self.count_draws {
+                pass.multi_draw_indexed_indirect_count(
+                    &self.draws.buffer,
+                    u64::from(first) * 20,
+                    &self.counts.buffer,
+                    (STATS + phase * u64::from(self.pass_pages) + u64::from(page)) * 4,
+                    size,
+                );
+            } else {
+                pass.multi_draw_indexed_indirect(&self.draws.buffer, u64::from(first) * 20, size);
+            }
         }
     }
 
@@ -1591,22 +1727,47 @@ impl GpuCulling {
         if !self.occluding {
             return;
         }
-        let [count2, scan2, scatter2] = &test.phase2;
+        let [count2, scan2, scatter2, pad2] = &test.phase2;
         let blocks = self.ids.div_ceil(WORKGROUP);
         let rows = [blocks.min(ROW), blocks.div_ceil(ROW)];
         let pages = [self.pass_pages, 1];
-        let (mut count, mut scatter) = (step(group, count2, rows), step(group, scatter2, rows));
-        let mut scan = step(group, scan2, pages);
-        compute_parts(
-            encoder,
-            timing,
-            "GPU culling phase 2",
-            &mut [
-                ("count2", &mut count),
-                ("scan2", &mut scan),
-                ("scatter2", &mut scatter),
-            ],
+        let max_page_draws = self
+            .pages
+            .iter()
+            .map(|page| page.2)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let (mut count, mut scatter, mut pad) = (
+            step(group, count2, rows),
+            step(group, scatter2, rows),
+            step(group, pad2, [self.pass_pages, max_page_draws.div_ceil(256)]),
         );
+        let mut scan = step(group, scan2, pages);
+        if self.count_draws {
+            compute_parts(
+                encoder,
+                timing,
+                "GPU culling phase 2",
+                &mut [
+                    ("count2", &mut count),
+                    ("scan2", &mut scan),
+                    ("scatter2", &mut scatter),
+                ],
+            );
+        } else {
+            compute_parts(
+                encoder,
+                timing,
+                "GPU culling phase 2",
+                &mut [
+                    ("count2", &mut count),
+                    ("scan2", &mut scan),
+                    ("scatter2", &mut scatter),
+                    ("pad_draws2", &mut pad),
+                ],
+            );
+        }
     }
 
     /// After the frame's world passes (phase 2's counts too), in the same
@@ -1695,6 +1856,32 @@ pub(super) mod tests {
     use crate::streaming::in_view_distance;
     use glam::{Mat4, Vec4};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn gpu_occlusion_shader_with_fixed_draw_tail_validates() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, _)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let source = [
+            include_str!("gpu_culling.wgsl"),
+            include_str!("gpu_occlusion.wgsl"),
+        ]
+        .concat()
+        // M6 doesn't expose forced early depth testing. The fallback tested
+        // here is phase-2 compute WGSL; strip the unrelated fragment-stage
+        // capability annotation so the module can validate on Metal.
+        .replace("@early_depth_test(force)", "");
+        let _module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("GPU culling occlusion shader validation"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        if let Some(error) = pollster::block_on(validation.pop()) {
+            panic!("GPU culling occlusion shader failed validation: {error}");
+        }
+    }
 
     /// xorshift64*.
     struct Rng(u64);
@@ -2811,23 +2998,37 @@ pub(super) mod tests {
         );
     }
 
-    /// A device on `adapter` that draws counts with first instances, if it
-    /// can. Not Intel's Gen11 and Gen12 Vulkan driver, which gets first
-    /// instances wrong and is never offered GPU culling (`supported`).
+    /// A device on `adapter` that draws counts with first instances, or uses
+    /// the fixed-capacity Metal fallback. Not Intel's Gen11 and Gen12 Vulkan
+    /// driver, which gets first instances wrong and is never offered GPU
+    /// culling (`supported`).
     fn device(adapter: &wgpu::Adapter, name: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-        let needed =
-            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let info = adapter.get_info();
+        let downlevel = adapter.get_downlevel_capabilities().flags;
+        let count_draws = adapter
+            .features()
+            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+        let metal_fixed_draws = info.backend == wgpu::Backend::Metal
+            && downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        if !count_draws && !metal_fixed_draws {
+            return None;
+        }
+        let needed = wgpu::Features::INDIRECT_FIRST_INSTANCE
+            | if count_draws {
+                wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+            } else {
+                wgpu::Features::empty()
+            };
         let timing = adapter.features()
             & (wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | wgpu::Features::SHADER_EARLY_DEPTH_TEST);
-        if !adapter.features().contains(needed)
-            || super::super::flat::is_broken_intel_vulkan(&adapter.get_info())
+        if !adapter.features().contains(needed) || super::super::flat::is_broken_intel_vulkan(&info)
         {
             return None;
         }
-        eprintln!("GPU culling on {} ({name})", adapter.get_info().name);
+        eprintln!("GPU culling on {} ({name})", info.name);
         crate::gfx::test_gpu::optional_device_with(
             adapter,
             &wgpu::DeviceDescriptor {
@@ -2840,15 +3041,52 @@ pub(super) mod tests {
     /// `test` on each device here that draws counts with first instances
     /// (`test_gpu::each_adapter`).
     pub(in crate::gfx) fn on_each_device(test: impl Fn(&wgpu::Device, &Queue)) {
+        let mut adapters: Vec<_> = crate::gfx::test_gpu::each_adapter().collect();
+        #[cfg(target_os = "macos")]
+        let metal_instance = {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::METAL;
+            descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+            Some(wgpu::Instance::new(descriptor))
+        };
+        #[cfg(not(target_os = "macos"))]
+        let metal_instance: Option<wgpu::Instance> = None;
+        if let Some(instance) = metal_instance.as_ref()
+            && let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default()))
+        {
+            adapters.push((adapter, "Metal"));
+        }
         let mut tested = false;
-        for (adapter, name) in crate::gfx::test_gpu::each_adapter() {
+        for (adapter, name) in adapters {
             if let Some((device, queue)) = device(&adapter, name) {
+                let info = adapter.get_info();
+                if info.backend == wgpu::Backend::Metal {
+                    let downlevel = adapter.get_downlevel_capabilities().flags;
+                    let multi_draw = device
+                        .features()
+                        .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+                        && downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+                    assert!(
+                        supported(
+                            &info,
+                            device.features(),
+                            downlevel,
+                            &device.limits(),
+                            multi_draw,
+                            Some(0),
+                        ),
+                        "Metal's active flat pipeline must not block the GPU-culling path"
+                    );
+                    eprintln!("Metal GPU Culling is offered with fixed-capacity indirect draws");
+                }
                 test(&device, &Queue::new(queue, false));
                 tested = true;
             }
         }
         if !tested {
-            crate::gfx::test_gpu::missing_adapter("no GPU with indirect count draws");
+            crate::gfx::test_gpu::missing_adapter(
+                "no GPU with a supported GPU-culling indirect path",
+            );
         }
     }
 
@@ -2898,10 +3136,110 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn the_gpu_draws_what_the_integer_test_keeps() {
         let _gpu = crate::gfx::test_gpu::lock();
-        on_each_device(draws_match);
+        on_each_device(|device, queue| draws_match(device, queue, false));
     }
 
-    fn draws_match(device: &wgpu::Device, queue: &Queue) {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn metal4_draws_what_the_integer_test_keeps() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Metal adapter");
+        let (device, queue) = device(&adapter, "Metal 4").expect("GPU culling device");
+        draws_match(&device, &Queue::new(queue, false), true);
+    }
+
+    /// Compile the actual Sunrise terrain entry points with packed texture arguments and ICB.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn metal4_icb_compiles_real_terrain_pipelines() {
+        assert_eq!(
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").as_deref(),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        assert_eq!(
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ARGUMENT_BUFFER_TEST").as_deref(),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        let _gpu = crate::gfx::test_gpu::lock();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Metal adapter");
+        let (device, _queue) = device(&adapter, "Metal 4 ICB terrain").expect("Metal device");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("real Sunrise terrain shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::gfx::terrain_shader().into()),
+        });
+        let origins = wgpu::vertex_attr_array![5 => Float32x4];
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::mesher::TerrainVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &crate::gfx::TERRAIN_ATTRIBUTES,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &origins,
+            }),
+        ];
+        for (vertex, fragment) in [
+            ("vs_terrain_opaque", "fs_opaque"),
+            ("vs_terrain_cutout", "fs_solid"),
+        ] {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wgpu render pipeline for Metal 4 interop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[
+                            ("SPRITE_ARRAYS", 3.0),
+                            ("SPRITE_SPLIT", 512.0),
+                            ("HDR_LIGHTING", 0.0),
+                        ],
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            assert!(
+                super::super::metal4_culling_handoff::has_packed_fragment_pipeline(&pipeline),
+                "{fragment}"
+            );
+            eprintln!("HARDWARE_PASS: real Sunrise terrain {vertex}/{fragment} compiled for ICB");
+        }
+    }
+
+    fn draws_match(device: &wgpu::Device, queue: &Queue, metal4: bool) {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         // The flags have their own sequence: the cases are otherwise as before.
         let mut flags = Rng(0x9E37_79B9_7F4A_7C15);
@@ -2925,7 +3263,11 @@ pub(super) mod tests {
         let (mut eyed, mut hidden, mut several) = (0, 0, 0);
         let (mut edge, mut edge_drawn) = (None, false);
         // Timed in detail as the renderer does: the commands, and so the draws, stay the same.
-        let mut timing = PassTiming::new(device, queue);
+        let mut timing = if metal4 {
+            None
+        } else {
+            PassTiming::new(device, queue)
+        };
         if let Some(t) = &mut timing {
             t.set_detail(true);
         }
@@ -3108,6 +3450,20 @@ pub(super) mod tests {
                 timing.as_mut(),
             );
             assert_eq!(prepared, Prepared::Gpu, "case {case}");
+            #[cfg(target_os = "macos")]
+            {
+                let (buffers, stages) = gpu.metal4_inputs().expect("prepared Metal 4 inputs");
+                assert!(std::ptr::eq(buffers[0], &gpu.params));
+                assert!(std::ptr::eq(buffers[1], &gpu.sections.buffer));
+                assert!(std::ptr::eq(buffers[5], &gpu.draws.buffer));
+                assert!(std::ptr::eq(buffers[8], &gpu.reach.buffer));
+                let expected = gpu.dispatch_groups();
+                assert_eq!(stages.len(), if gpu.count_draws { 4 } else { 5 });
+                for (index, stage) in stages.iter().enumerate() {
+                    assert!(std::ptr::eq(stage.pipeline, &gpu.pipelines[index]));
+                    assert_eq!(stage.groups, expected[index], "case {case}, stage {index}");
+                }
+            }
             match case {
                 4 => assert!(
                     whole && gpu.sections.bytes == room,
@@ -3156,6 +3512,22 @@ pub(super) mod tests {
                     culled += 1;
                 }
             }
+            #[cfg(target_os = "macos")]
+            if metal4 {
+                gpu.initialize_metal4_outputs(&mut encoder);
+                uploads.finish(&encoder);
+                super::super::metal4_culling_handoff::execute(
+                    device,
+                    queue,
+                    encoder.finish(),
+                    &gpu,
+                )
+                .expect("Metal 4 terrain culling");
+                encoder = device.create_command_encoder(&Default::default());
+            } else {
+                gpu.dispatch(&mut encoder, timing.as_mut());
+            }
+            #[cfg(not(target_os = "macos"))]
             gpu.dispatch(&mut encoder, timing.as_mut());
             // Its statistics come back with a CPU part of the case's own.
             let cpu = [case * 7, case * 3, case];
@@ -3190,6 +3562,16 @@ pub(super) mod tests {
                     let instance = &origins[d[4] as usize * 4..][..4];
                     let instance: [u32; 4] = instance.try_into().unwrap();
                     got.push((page, d[3], d[0], instance));
+                }
+                if !gpu.count_draws {
+                    let tail = draws[(first + count) as usize * 5..][..(size - count) as usize * 5]
+                        .as_chunks::<5>()
+                        .0
+                        .iter();
+                    assert!(
+                        tail.into_iter().all(|args| *args == [0; 5]),
+                        "case {case}, page {page}: fixed-count indirect tail must be zeroed"
+                    );
                 }
             }
             let draw_count = expected.len() as u32;
@@ -3229,11 +3611,14 @@ pub(super) mod tests {
                 let parts = parts.iter().find(|p| p.0 == pass)?;
                 Some(parts.1.iter().map(|p| p.0.as_str()).collect::<Vec<_>>())
             };
-            assert_eq!(
-                names("GPU culling"),
-                Some(vec!["apply", "cull", "scan", "scatter"]),
-                "{parts:?}"
-            );
+            let mut expected_parts = vec!["apply", "cull", "scan", "scatter"];
+            if !gpu.count_draws {
+                expected_parts.push("pad_draws");
+            }
+            let mut actual_parts = names("GPU culling").expect("GPU culling detail samples");
+            actual_parts.sort_unstable();
+            expected_parts.sort_unstable();
+            assert_eq!(actual_parts, expected_parts, "{parts:?}");
         }
         assert!(culled > 2_000, "{culled} within the distance left out");
         assert!(faded * 10 > compared, "{faded} fading of {compared} drawn");
@@ -3273,6 +3658,9 @@ pub(super) mod tests {
                 );
                 return;
             };
+            let count_draws = device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
             t.set_detail(true);
             let run = |timing: &mut Option<PassTiming>| {
                 let mut gpu = GpuCulling::new(device, Some(wgpu::TextureFormat::Rgba8Unorm))
@@ -3330,16 +3718,21 @@ pub(super) mod tests {
                 let parts = parts.iter().find(|p| p.0 == pass)?;
                 Some(parts.1.iter().map(|p| p.0.as_str()).collect::<Vec<_>>())
             };
-            assert_eq!(
-                names("GPU culling"),
-                Some(vec!["apply", "cull", "scan", "scatter"]),
-                "{parts:?}"
-            );
-            assert_eq!(
-                names("GPU culling phase 2"),
-                Some(vec!["count2", "scan2", "scatter2"]),
-                "{parts:?}"
-            );
+            let mut expected_phase1 = vec!["apply", "cull", "scan", "scatter"];
+            let mut expected_phase2 = vec!["count2", "scan2", "scatter2"];
+            if !count_draws {
+                expected_phase1.push("pad_draws");
+                expected_phase2.push("pad_draws2");
+            }
+            let mut actual_phase1 = names("GPU culling").expect("GPU culling detail samples");
+            let mut actual_phase2 =
+                names("GPU culling phase 2").expect("GPU culling phase-2 detail samples");
+            actual_phase1.sort_unstable();
+            actual_phase2.sort_unstable();
+            expected_phase1.sort_unstable();
+            expected_phase2.sort_unstable();
+            assert_eq!(actual_phase1, expected_phase1, "{parts:?}");
+            assert_eq!(actual_phase2, expected_phase2, "{parts:?}");
             // The uploads are a pass of their own, never a part of one.
             assert_eq!(names("GPU culling uploads"), None, "{parts:?}");
             let passes = t.medians();
@@ -3376,7 +3769,10 @@ pub(super) mod tests {
                     let after = gpu.submitted().map(|g| Box::new(g) as AfterSubmit);
                     let sent = after.is_some();
                     let job = Job {
+                        prior: Vec::new(),
                         encoder,
+                        #[cfg(target_os = "macos")]
+                        metalfx_wait: None,
                         surface: None,
                         after,
                         lost: None,
@@ -3545,6 +3941,7 @@ struct Quad {
             cache: None,
         });
         let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width,

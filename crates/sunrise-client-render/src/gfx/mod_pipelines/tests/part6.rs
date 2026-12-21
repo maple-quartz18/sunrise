@@ -588,6 +588,7 @@
     ) -> [[u8; N]; 2] {
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIZE,
@@ -692,6 +693,7 @@
         let mut primitives = WorldPrimitives::new(&device, (format, false));
         primitives.pipelines.build(&device, &set, None).unwrap();
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,

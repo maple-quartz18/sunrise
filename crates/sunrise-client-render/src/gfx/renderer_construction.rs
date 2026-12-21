@@ -371,6 +371,9 @@ impl Renderer {
                     wgpu::ShaderSource::Wgsl(terrain_shader().into()),
                 )
                 .expect("the debug crosshair's coverage")
+            } else if label.starts_with("Sunrise Metal4 ICB terrain ") {
+                // Never cache an experimental alternate pipeline that failed creation.
+                device.create_render_pipeline(&desc)
             } else {
                 kept.create_render_pipeline(&desc)
             }
@@ -768,6 +771,7 @@ impl Renderer {
                                             | wgpu::TextureUsages::COPY_SRC
                                             | wgpu::TextureUsages::COPY_DST,
                                         view_formats: &[],
+                                        texture_binding_view_dimension: None,
                                     },
                                     wgpu::util::TextureDataOrder::LayerMajor,
                                     &data,
@@ -807,6 +811,7 @@ impl Renderer {
                             | wgpu::TextureUsages::COPY_SRC
                             | wgpu::TextureUsages::STORAGE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
                     &mips,
@@ -838,6 +843,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -863,6 +869,7 @@ impl Renderer {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let lightmap_view = lightmap.create_view(&Default::default());
         let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -975,6 +982,7 @@ impl Renderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             atlas_pixels,
@@ -999,6 +1007,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             glint_pixels,
@@ -1030,6 +1039,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             glint_armor_pixels,
@@ -1783,6 +1793,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &forcefield_mips,
@@ -2099,6 +2110,47 @@ impl Renderer {
         // With flat draws' page groups the per-section solid draws read their vertices from
         // the page too (`Flat::page_group`), in either layout of the solid quads
         // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
+        #[cfg(target_os = "macos")]
+        let build_metal4_icb = |layout: &wgpu::PipelineLayout,
+                                buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                                opaque_vertex: &str,
+                                cutout_vertex: &str| {
+            if !sunrise_metalfx::metal4_culling::requested_for_backend(adapter.get_info().backend)
+                || !std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB").is_none_or(|v| v == "1")
+                || !sunrise_metalfx::metal4_culling::is_available(&device)
+                || !sunrise_metalfx::metal4_terrain::icb_is_available(&device)
+            {
+                return None;
+            }
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let opaque = solid_in(
+                layout,
+                "Sunrise Metal4 ICB terrain opaque",
+                opaque_vertex,
+                "fs_opaque",
+                buffers,
+                wgpu::Face::Back,
+            );
+            let cutout = solid_in(
+                layout,
+                "Sunrise Metal4 ICB terrain cutout",
+                cutout_vertex,
+                "fs_solid",
+                buffers,
+                wgpu::Face::Back,
+            );
+            let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
+            if let Some(error) = error {
+                log::warn!("Sunrise: Metal 4 ICB terrain pipelines unavailable: {error}");
+                None
+            } else {
+                log::info!("Sunrise: Metal 4 ICB terrain pipelines ready");
+                Some((opaque, cutout))
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let metal4_icb_solid;
         let (solid, solid_opaque, solid_cutout, flipped) = match &flat {
             Some(f) => {
                 let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2107,6 +2159,15 @@ impl Renderer {
                     ..Default::default()
                 });
                 let origins = [None, terrain_buffers[1].clone()];
+                #[cfg(target_os = "macos")]
+                {
+                    metal4_icb_solid = build_metal4_icb(
+                        &pulled_layout,
+                        &origins,
+                        "vs_section_opaque",
+                        "vs_section_cutout",
+                    );
+                }
                 let solid = |label: &str, vertex: &str, fragment: &str, cull| {
                     solid_in(&pulled_layout, label, vertex, fragment, &origins, cull)
                 };
@@ -2128,7 +2189,18 @@ impl Renderer {
                     solid("Terrain solid (flipped)", "vs_section", "fs_solid", front),
                 )
             }
-            None => (solid, solid_opaque, solid_cutout, flipped),
+            None => {
+                #[cfg(target_os = "macos")]
+                {
+                    metal4_icb_solid = build_metal4_icb(
+                        &layout,
+                        &terrain_buffers,
+                        "vs_terrain_opaque",
+                        "vs_terrain_cutout",
+                    );
+                }
+                (solid, solid_opaque, solid_cutout, flipped)
+            }
         };
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
@@ -2156,6 +2228,12 @@ impl Renderer {
         let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
         let translucent_batching = batchable && translucent_batching;
+        #[cfg(target_os = "macos")]
+        let metal4_ready =
+            sunrise_metalfx::metal4_culling::requested_for_backend(adapter.get_info().backend)
+                && sunrise_metalfx::metal4_culling::is_available(&device);
+        #[cfg(not(target_os = "macos"))]
+        let metal4_ready = false;
         let gpu_culling_offer = gpu_culling::offer(
             &adapter.get_info(),
             gpu_culling::supported(
@@ -2315,7 +2393,7 @@ impl Renderer {
             ray_scene: surface_setup::ray_query::ray_scene::RayScene::new(&device),
             device,
             reuse,
-            queue: submit::Queue::new(queue, submit::wanted()),
+            queue: submit::Queue::new(queue, submit::wanted() || submit::wanted_for_metalfx()),
             deferred: None,
             device_lost,
             device_id,
@@ -2323,6 +2401,8 @@ impl Renderer {
             solid,
             solid_opaque,
             solid_cutout,
+            #[cfg(target_os = "macos")]
+            metal4_icb_solid,
             translucent,
             translucent_mark,
             flat_on: flat.is_some(),
@@ -2332,7 +2412,11 @@ impl Renderer {
             sides_on: true,
             gpu_culling: None,
             gpu_culling_offer,
+            metal4_culling_available: metal4_ready,
             gpu_frame: false,
+            metal4_culling_frame: false,
+            metal4_terrain_frame: false,
+            metal4_icb_frame: false,
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
@@ -2535,6 +2619,7 @@ impl Renderer {
             layout: crate::chunk::ColumnLayout::VANILLA,
             world_post,
             frame_gen: frame_gen::FrameGen::new(),
+            metalfx_frame_generation_support: std::sync::OnceLock::new(),
             entity_atlas: atlas_view.clone(),
             hdr: None,
             hdr_lighting_setting: true,

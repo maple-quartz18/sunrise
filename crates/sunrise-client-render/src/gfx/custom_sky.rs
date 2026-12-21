@@ -355,6 +355,7 @@ impl CustomSky {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
                     rgba,
@@ -600,6 +601,7 @@ mod tests {
         let image = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: 1,
@@ -619,6 +621,7 @@ mod tests {
         let image = image.create_view(&Default::default());
         let sampler = device.create_sampler(&Default::default());
         let target = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,

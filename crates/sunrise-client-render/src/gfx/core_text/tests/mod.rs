@@ -15,6 +15,7 @@ pub(super) fn texture(
         device,
         queue,
         &wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,
@@ -47,6 +48,7 @@ pub(super) fn draw(
     const SIZE: u32 = 64;
     let target = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,
@@ -340,6 +342,7 @@ fn pack_world_text_shades_both_normal_and_polygon_offset_depth_modes() {
     const SIZE: u32 = 64;
     let mk_tex = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,
@@ -517,6 +520,7 @@ fn pack_world_text_hdr_mark_marks_only_drawn_fragments() {
     let run = |mode_offset: bool, tier: u32| -> ([u8; 4], [u8; 4], [u8; 4]) {
         let mk_tex = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: SIZE,

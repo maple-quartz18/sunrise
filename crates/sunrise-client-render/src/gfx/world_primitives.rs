@@ -1549,6 +1549,7 @@ mod tests {
             return;
         };
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,
@@ -1751,6 +1752,7 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = |size: u32, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: None,
                 size: wgpu::Extent3d {
                     width: size,
@@ -1986,6 +1988,7 @@ mod tests {
         }))
         .expect("GPU device with small max_buffer_size");
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: 1,
@@ -2086,6 +2089,7 @@ mod tests {
         assert!(primitives.indices.size() <= limit);
 
         let colour = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,
@@ -2100,6 +2104,7 @@ mod tests {
             view_formats: &[],
         });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,

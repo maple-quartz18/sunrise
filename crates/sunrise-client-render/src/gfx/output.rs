@@ -552,6 +552,7 @@ pub(crate) mod tests {
     fn the_driver_fingerprint_is_one_line_that_changes_with_the_driver() {
         let os = "windows (x86_64) version Windows 11 (26200.7019)";
         let info = wgpu::AdapterInfo {
+            queue_families: Vec::new(),
             name: "NVIDIA GeForce RTX 4090".into(),
             vendor: 0x10de,
             device: 0x2684,

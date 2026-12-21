@@ -77,6 +77,7 @@ fn classic(
 fn draw(device: &wgpu::Device, queue: &wgpu::Queue, core: &CoreClouds, fancy: bool) -> Vec<u8> {
     let texture = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: None,
             size: wgpu::Extent3d {
                 width: SIZE,
@@ -464,6 +465,7 @@ fn oit_programs_of(
 /// An 8 by 8 texture of `format` usable as a target, a sampled input and a copy source.
 fn oit_texture(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: wgpu::Extent3d {
             width: SIZE,
