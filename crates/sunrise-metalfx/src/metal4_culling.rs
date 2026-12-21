@@ -130,6 +130,8 @@ impl RenderBindings {
 /// All resources must be initialized and compatible with the pipeline. Keep the original wgpu
 /// owners alive through GPU completion and synchronize external work with every wgpu access.
 /// The caller must ensure no concurrent mutation of any resource while this table is in use.
+/// `use_icb` must match the native pipeline variant: `true` for the pipeline imported with
+/// `metal_rust_icb_render_pipeline`, and `false` for the ordinary render pipeline.
 pub unsafe fn render_bindings(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,

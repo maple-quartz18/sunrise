@@ -1818,6 +1818,176 @@ mod tests {
                 &[0, 255, 0, 255],
                 "cutout ICB pass"
             );
+
+            // Match the production sequence when CPU-owned terrain exists:
+            // native opaque, wgpu draw, then native cutout. The wgpu draw
+            // paints red on the right at depth 0.5; the cutout must replace it
+            // with green at depth 0.0, proving both event handoffs are ordered.
+            let cpu_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("interleaved CPU terrain fixture"),
+                source: wgpu::ShaderSource::Wgsl(
+                    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { let p = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); return vec4(p[i], 0.5, 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return vec4(1., 0., 0., 1.); }".into(),
+                ),
+            });
+            let cpu_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("interleaved CPU terrain pipeline"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &cpu_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &cpu_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let mut clear = device.create_command_encoder(&Default::default());
+            {
+                let _pass = clear.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear before mixed terrain passes"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.6),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            let pages = [sunrise_metalfx::metal4_terrain::Page {
+                vertices: &offset_vertices,
+                group: Some(&page_group),
+                first: 1,
+                count: 1,
+            }];
+            // SAFETY: the helper orders both queues and retains all submitted resources.
+            unsafe {
+                sunrise_metalfx::metal4_terrain::draw_after_wgpu(
+                    &device,
+                    &wgpu_queue,
+                    clear.finish(),
+                    &target_view,
+                    &depth_view,
+                    &[&opaque],
+                    &render_group,
+                    &offset_indices,
+                    &indirect_buffer,
+                    &instance_origins,
+                    &pages,
+                    true,
+                )
+            }
+            .expect("submit native opaque terrain");
+            let mut cpu = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = cpu.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("interleaved CPU terrain"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&cpu_pipeline);
+                pass.set_scissor_rect(WIDTH / 2, 0, WIDTH / 2, HEIGHT);
+                pass.draw(0..3, 0..1);
+            }
+            // SAFETY: the preceding wgpu draw is passed as the producer, and
+            // the helper registers the reverse wait before returning.
+            unsafe {
+                sunrise_metalfx::metal4_terrain::draw_after_wgpu(
+                    &device,
+                    &wgpu_queue,
+                    cpu.finish(),
+                    &target_view,
+                    &depth_view,
+                    &[&cutout],
+                    &render_group,
+                    &offset_indices,
+                    &indirect_buffer,
+                    &instance_origins,
+                    &pages,
+                    true,
+                )
+            }
+            .expect("submit native cutout terrain");
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+            wgpu_queue.submit([copy.finish()]);
+            let (send, recv) = std::sync::mpsc::channel();
+            wgpu::util::DownloadBuffer::read_buffer(
+                &device,
+                &wgpu_queue,
+                &readback.slice(..),
+                move |data| send.send(data.unwrap().to_vec()).unwrap(),
+            );
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let pixels = recv.recv().unwrap();
+            assert_eq!(
+                &pixels[left..left + 4],
+                &[255, 0, 0, 255],
+                "native opaque before wgpu"
+            );
+            assert_eq!(
+                &pixels[right..right + 4],
+                &[0, 255, 0, 255],
+                "native cutout after wgpu"
+            );
+            eprintln!("HARDWARE_PASS: native ICB / wgpu / native ICB mixed terrain handoffs");
         }
         if icb_test {
             wgpu_queue.write_buffer(&indirect_buffer, 0, &3_u32.to_ne_bytes());
