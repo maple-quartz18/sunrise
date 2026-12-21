@@ -178,12 +178,14 @@ pub unsafe fn draw_after_wgpu(
     let color_native = {
         let view = unsafe { color.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal color view unavailable")?;
-        unsafe { hal_device.metal_rust_texture_view(&view) }.ok_or("foreign color view")?
+        unsafe { hal_device.metal_rust_render_attachment_texture(&view) }
+            .ok_or("unsupported Metal color render attachment")?
     };
     let depth_native = {
         let view = unsafe { depth.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal depth view unavailable")?;
-        unsafe { hal_device.metal_rust_texture_view(&view) }.ok_or("foreign depth view")?
+        unsafe { hal_device.metal_rust_render_attachment_texture(&view) }
+            .ok_or("unsupported Metal depth render attachment")?
     };
     let import_buffer = |buffer: &wgpu::Buffer| -> Result<metal_rust::Buffer, String> {
         let hal = unsafe { buffer.as_hal::<wgpu::hal::api::Metal>() }
