@@ -5055,6 +5055,7 @@ in VertexData {{ {member} }} vIn;
             ..Default::default()
         };
         let hlsl_pipe = naga::back::hlsl::PipelineOptions {
+            multisampled: false,
             entry_point: Some((stage, point)),
         };
         let mut hlsl_out = String::new();

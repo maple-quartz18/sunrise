@@ -2574,7 +2574,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -2601,7 +2601,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "bytemuck",
  "hashbrown 0.17.1",
@@ -6817,7 +6817,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -6846,7 +6846,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -6880,7 +6880,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-apple"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "wgpu-hal",
 ]
@@ -6888,7 +6888,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-emscripten"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "wgpu-hal",
 ]
@@ -6896,7 +6896,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-linux-android-bsd"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "wgpu-hal",
 ]
@@ -6904,7 +6904,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-windows"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "wgpu-hal",
 ]
@@ -6912,7 +6912,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -6967,7 +6967,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -6976,7 +6976,7 @@ dependencies = [
 [[package]]
 name = "wgpu-sync"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "cfg-if",
  "lock_api",
@@ -6989,7 +6989,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "31.0.0"
-source = "git+https://github.com/maple-quartz18/wgpu?rev=5888543a9e56f12d87bd3663ac57f5cf09f55b1a#5888543a9e56f12d87bd3663ac57f5cf09f55b1a"
+source = "git+https://github.com/maple-quartz18/wgpu?rev=c834644dc070801bc39629f176e4287935524f4e#c834644dc070801bc39629f176e4287935524f4e"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
