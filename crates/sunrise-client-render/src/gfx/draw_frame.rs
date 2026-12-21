@@ -2772,13 +2772,11 @@ impl Renderer {
                             #[cfg(target_os = "macos")]
                             if metal4_batched {
                                 let gpu = gpu.expect("batch requires GPU culling");
-                                // The HDR terrain ICB failed on M6 before the first device
-                                // loss. Keep GPU culling and consume its indirect arguments
-                                // with the regular HDR pipelines from the first frame.
-                                let icb_pipelines = self.metal4_icb_solid.as_ref().filter(|_| {
+                                let icb_pipelines = self.metal4_icb_solid.as_ref().filter(|(opaque, cutout)| {
                                     split_solid
-                                        && !hdr
                                         && sunrise_metalfx::metal4_terrain::icb_healthy()
+                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(&self.device, opaque.get(hdr))
+                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(&self.device, cutout.get(hdr))
                                 });
                                 let pipelines: Vec<_> =
                                     if let Some((opaque, cutout)) = icb_pipelines {

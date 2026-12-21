@@ -569,8 +569,36 @@ mod tests {
         let instance = wgpu::Instance::new(instance_descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .expect("Metal wgpu adapter");
+        let icb_test =
+            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").is_some_and(|v| v == "1");
+        let executor_only =
+            std::env::var_os("SUNRISE_TEST_TERRAIN_ICB_EXECUTOR").is_some_and(|v| v == "1");
+        let hdr_test =
+            executor_only && std::env::var_os("SUNRISE_TEST_TERRAIN_HDR").is_some_and(|v| v == "1");
+        assert!(!executor_only || icb_test);
+        let target_format = if hdr_test {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        // The independent native argument-buffer probe below embeds a sampler.
+        // Requesting this feature makes wgpu create argument-buffer-capable samplers.
+        let required_features = if icb_test {
+            assert!(
+                adapter
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+            );
+            wgpu::Features::TEXTURE_BINDING_ARRAY
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, wgpu_queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("wgpu device");
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features,
+                ..Default::default()
+            }))
+            .expect("wgpu device");
 
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Metal 4 interop render target"),
@@ -582,7 +610,7 @@ mod tests {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: target_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
@@ -600,7 +628,7 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -663,8 +691,6 @@ mod tests {
             compilation_options: Default::default(),
             cache: None,
         });
-        let icb_test =
-            std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ICB_TEST").is_some_and(|v| v == "1");
         let packed_icb_test = icb_test
             && std::env::var_os("SUNRISE_EXPERIMENTAL_METAL4_ARGUMENT_BUFFER_TEST")
                 .is_some_and(|v| v == "1");
@@ -708,7 +734,7 @@ mod tests {
                 module: &render_shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                targets: &[Some(target_format.into())],
             }),
             multiview_mask: None,
             cache: None,
@@ -722,7 +748,7 @@ mod tests {
             });
             let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal_errors = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let _pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("wgpu render pipeline for Metal 4 interop"),
                 layout: None,
                 vertex: wgpu::VertexState {
@@ -761,8 +787,10 @@ mod tests {
                     "unexpected ICB pipeline error: {message}"
                 );
                 eprintln!("ICB_TEXTURE_PIPELINE_UNAVAILABLE: {message}");
-            } else {
+            } else if sunrise_metalfx::metal4_terrain::icb_pipeline_available(&device, &pipeline) {
                 eprintln!("ICB_TEXTURE_PIPELINE_AVAILABLE");
+            } else {
+                eprintln!("ICB_TEXTURE_PIPELINE_UNAVAILABLE: no ICB-capable native variant");
             }
         }
         // Flush and complete wgpu's staging uploads before the independent Metal 4 queue reads
@@ -818,8 +846,13 @@ mod tests {
                     .is_some()
             );
         }
-        let metal_pipeline = unsafe { hal_device.metal_rust_render_pipeline(&hal_render) }
-            .expect("same-device Metal pipeline");
+        let metal_pipeline = if icb_test {
+            unsafe { hal_device.metal_rust_icb_render_pipeline(&hal_render) }
+                .expect("ICB-capable Metal pipeline")
+        } else {
+            unsafe { hal_device.metal_rust_render_pipeline(&hal_render) }
+                .expect("same-device Metal pipeline")
+        };
         let metal_render_state = unsafe { hal_device.metal_rust_render_state(&hal_render) }
             .expect("import wgpu render state");
         assert!(metal_render_state.depth_stencil.is_some());
@@ -846,7 +879,7 @@ mod tests {
         // SAFETY: both views and textures remain live through the synchronized Metal work.
         let metal_depth = {
             let view = unsafe { depth_view.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
-            unsafe { hal_device.metal_rust_texture_view(&view) }.unwrap()
+            unsafe { hal_device.metal_rust_render_attachment_texture(&view) }.unwrap()
         };
         let metal_indices = {
             // SAFETY: the guard borrows a live buffer from this device.
@@ -1168,7 +1201,10 @@ mod tests {
         render_pass
             .set_depth32_attachment_load(&metal_depth)
             .expect("load wgpu depth target");
-        for (visible, initial_depth) in [(1_u32, 0.6_f32), (0, 0.6), (1, 0.0)] {
+        for (visible, initial_depth) in [(1_u32, 0.6_f32), (0, 0.6), (1, 0.0)]
+            .into_iter()
+            .filter(|_| !executor_only)
+        {
             wgpu_queue.write_buffer(&visibility_buffer, 0, &visible.to_ne_bytes());
             let mut clear = device.create_command_encoder(&Default::default());
             {
@@ -1347,6 +1383,11 @@ mod tests {
         // The first page contains a culled draw; the second must draw from
         // the next argument record, so drawing only page zero cannot pass.
         wgpu_queue.write_buffer(&indirect_buffer, 0, &0_u32.to_ne_bytes());
+        if executor_only {
+            let visible = [3_u32, 1, 0, 0, 0];
+            let bytes: Vec<u8> = visible.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            wgpu_queue.write_buffer(&indirect_buffer, 20, &bytes);
+        }
         let mut producer = device.create_command_encoder(&Default::default());
         {
             let _pass = producer.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1398,11 +1439,11 @@ mod tests {
                         count: 1,
                     },
                 ],
-                packed_icb_test,
+                packed_icb_test || executor_only,
             )
         }
         .expect("render with the terrain handoff executor");
-        if packed_icb_test {
+        if packed_icb_test || executor_only {
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("terrain ICB executor readback"),
                 size: 256 * u64::from(HEIGHT),
@@ -1436,10 +1477,16 @@ mod tests {
             );
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let pixels = recv.recv().unwrap();
-            let center = (HEIGHT as usize / 2) * 256 + (WIDTH as usize / 2) * 4;
+            let pixel_bytes = if hdr_test { 8 } else { 4 };
+            let center = (HEIGHT as usize / 2) * 256 + (WIDTH as usize / 2) * pixel_bytes;
+            let green: &[u8] = if hdr_test {
+                &[0, 0, 0, 60, 0, 0, 0, 60]
+            } else {
+                &[0, 255, 0, 255]
+            };
             assert_eq!(
-                &pixels[center..center + 4],
-                &[0, 255, 0, 255],
+                &pixels[center..center + pixel_bytes],
+                green,
                 "the terrain ICB executor must draw before the independent ICB test"
             );
 
@@ -1528,11 +1575,22 @@ mod tests {
             );
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let pixels = recv.recv().unwrap();
+            let blue: &[u8] = if hdr_test {
+                &[0, 0, 0, 0, 0, 60, 0, 60]
+            } else {
+                &[0, 0, 255, 255]
+            };
             assert_eq!(
-                &pixels[center..center + 4],
-                &[0, 0, 255, 255],
+                &pixels[center..center + pixel_bytes],
+                blue,
                 "an all-culled ICB frame must preserve the clear color"
             );
+            if executor_only {
+                eprintln!(
+                    "HARDWARE_PASS: terrain ICB executor and all-culled frame (HDR={hdr_test})"
+                );
+                return;
+            }
 
             let split_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("ICB distinct terrain passes"),

@@ -72,6 +72,20 @@ fn icb_encoder(
 
 static ICB_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether this wgpu pipeline has an ICB-capable native variant.
+pub fn icb_pipeline_available(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline) -> bool {
+    // SAFETY: the HAL handles are borrowed only for this capability query.
+    let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    // SAFETY: the pipeline remains owned by the caller throughout this query.
+    let Some(hal_pipeline) = (unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    // SAFETY: the imported state is not submitted and is immediately dropped.
+    unsafe { hal_device.metal_rust_icb_render_pipeline(&hal_pipeline) }.is_some()
+}
+
 /// Stop resubmitting a failed ICB path until restart. The standard indirect
 /// pipeline consumes the same GPU-generated draw arguments.
 pub fn icb_healthy() -> bool {
@@ -212,8 +226,12 @@ pub unsafe fn draw_after_wgpu(
     for pipeline in pipelines {
         let hal = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }
             .ok_or("Metal render pipeline unavailable")?;
-        let native = unsafe { hal_device.metal_rust_render_pipeline(&hal) }
-            .ok_or("render pipeline belongs to another Metal device")?;
+        let native = if use_icb {
+            unsafe { hal_device.metal_rust_icb_render_pipeline(&hal) }
+        } else {
+            unsafe { hal_device.metal_rust_render_pipeline(&hal) }
+        }
+        .ok_or("compatible Metal render pipeline unavailable")?;
         let state = unsafe { hal_device.metal_rust_render_state(&hal) }
             .ok_or("unsupported render state")?;
         let vertex_slots = [
