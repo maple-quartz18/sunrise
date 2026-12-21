@@ -952,7 +952,7 @@ fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
     let mut hdr = hdr::Hdr::new(&run.device, &run.queue, FLOAT, hdr::Output::Pq, true);
     hdr.paper_white = 203.0;
     hdr.peak = 1000.0;
-    let tone = |run: &Run, hdr: &mut hdr::Hdr, source: Option<&[[f32; 4]]>| {
+    let tone = |run: &Run, hdr: &mut hdr::Hdr, source: Option<&[[f32; 4]]>, apply_curve: bool| {
         let frame = hdr.frame(&run.device, SIZE);
         let view = frame.create_view(&Default::default());
         let mut encoder = run.device.create_command_encoder(&Default::default());
@@ -966,7 +966,9 @@ fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
             );
         }
         hdr.begin(&run.queue, true);
-        hdr.tonemap(&mut encoder, None);
+        if apply_curve {
+            hdr.tonemap(&mut encoder, None);
+        }
         hdr.keep_world(&mut encoder, None);
         hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
         let target = texture(&run.device, hdr::Output::Pq.format());
@@ -976,18 +978,18 @@ fn metalfx_motion_after_hdr_tonemap_matches_midpoint_better_than_endpoints() {
     };
     let still = light([0, 0]);
     let moved = light([4, 0]);
-    let before = tone(&run, &mut hdr, Some(&still));
-    let truth = tone(&run, &mut hdr, Some(&light([2, 0])));
-    let after = tone(&run, &mut hdr, Some(&moved));
+    let before = tone(&run, &mut hdr, Some(&still), true);
+    let truth = tone(&run, &mut hdr, Some(&light([2, 0])), true);
+    let after = tone(&run, &mut hdr, Some(&moved), true);
     let view = hdr
         .frame(&run.device, SIZE)
         .create_view(&Default::default());
     for _ in 0..20 {
-        run.frame(&still, &view);
+        run.frame_with_tone(&still, &view, Some(&hdr));
     }
-    assert!(run.frame(&moved, &view));
+    assert!(run.frame_with_tone(&moved, &view, Some(&hdr)));
     assert!(run.fg.metalfx.as_ref().is_some_and(|fx| fx.generated > 0));
-    let generated = tone(&run, &mut hdr, None);
+    let generated = tone(&run, &mut hdr, None, false);
     let error = |bytes: &[u8]| -> u64 {
         bytes
             .as_chunks::<4>()
