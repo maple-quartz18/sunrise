@@ -2124,22 +2124,25 @@ impl Renderer {
             }
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let opaque = solid_in(
-                layout,
-                "Sunrise Metal4 ICB terrain opaque",
-                opaque_vertex,
-                "fs_opaque",
-                buffers,
-                wgpu::Face::Back,
-            );
-            let cutout = solid_in(
-                layout,
-                "Sunrise Metal4 ICB terrain cutout",
-                cutout_vertex,
-                "fs_solid",
-                buffers,
-                wgpu::Face::Back,
-            );
+            let (opaque, cutout) = wgpu::hal::metal::with_metal_rust_packed_icb(|| {
+                let opaque = solid_in(
+                    layout,
+                    "Sunrise Metal4 ICB terrain opaque",
+                    opaque_vertex,
+                    "fs_opaque",
+                    buffers,
+                    wgpu::Face::Back,
+                );
+                let cutout = solid_in(
+                    layout,
+                    "Sunrise Metal4 ICB terrain cutout",
+                    cutout_vertex,
+                    "fs_solid",
+                    buffers,
+                    wgpu::Face::Back,
+                );
+                (opaque, cutout)
+            });
             let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
             if let Some(error) = error {
                 log::warn!("Sunrise: Metal 4 ICB terrain pipelines unavailable: {error}");

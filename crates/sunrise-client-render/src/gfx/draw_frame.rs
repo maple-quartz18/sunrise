@@ -2770,14 +2770,23 @@ impl Renderer {
                                 && gpu.is_some()
                                 && passes.iter().all(|(_, draws, _)| draws.is_empty());
                             #[cfg(target_os = "macos")]
+                            let icb_pipelines =
+                                self.metal4_icb_solid.as_ref().filter(|(opaque, cutout)| {
+                                    metal4_terrain
+                                        && split_solid
+                                        && sunrise_metalfx::metal4_terrain::icb_healthy()
+                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(
+                                            &self.device,
+                                            opaque.get(hdr),
+                                        )
+                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(
+                                            &self.device,
+                                            cutout.get(hdr),
+                                        )
+                                });
+                            #[cfg(target_os = "macos")]
                             if metal4_batched {
                                 let gpu = gpu.expect("batch requires GPU culling");
-                                let icb_pipelines = self.metal4_icb_solid.as_ref().filter(|(opaque, cutout)| {
-                                    split_solid
-                                        && sunrise_metalfx::metal4_terrain::icb_healthy()
-                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(&self.device, opaque.get(hdr))
-                                        && sunrise_metalfx::metal4_terrain::icb_pipeline_available(&self.device, cutout.get(hdr))
-                                });
                                 let pipelines: Vec<_> =
                                     if let Some((opaque, cutout)) = icb_pipelines {
                                         vec![opaque.get(hdr), cutout.get(hdr)]
@@ -2822,7 +2831,7 @@ impl Renderer {
                                     wgpu::IndexFormat::Uint32,
                                 );
                             }
-                            for (pipeline, draws, _) in passes {
+                            for (_pass_index, (pipeline, draws, _)) in passes.iter().enumerate() {
                                 // GPU culling's draws first, all within the render distance.
                                 if let Some(gpu) = gpu {
                                     if metal4_batched {
@@ -2830,6 +2839,14 @@ impl Renderer {
                                     } else if metal4_terrain {
                                         #[cfg(target_os = "macos")]
                                         {
+                                            let icb_pipeline =
+                                                icb_pipelines.map(|(opaque, cutout)| {
+                                                    if _pass_index == 0 {
+                                                        opaque.get(hdr)
+                                                    } else {
+                                                        cutout.get(hdr)
+                                                    }
+                                                });
                                             drop(pass);
                                             super::metal4_culling_handoff::draw(
                                                 &self.device,
@@ -2837,13 +2854,13 @@ impl Renderer {
                                                 encoder.finish(),
                                                 world_view,
                                                 world_depth,
-                                                &[*pipeline],
+                                                &[icb_pipeline.unwrap_or(pipeline)],
                                                 &self.group,
                                                 &self.indices,
                                                 gpu,
                                                 &self.arena,
                                                 page_group,
-                                                false,
+                                                icb_pipeline.is_some(),
                                             )
                                             .map_err(
                                                 |error| {
@@ -2851,6 +2868,7 @@ impl Renderer {
                                                 },
                                             )?;
                                             self.metal4_terrain_frame = true;
+                                            self.metal4_icb_frame |= icb_pipeline.is_some();
                                             encoder = self.device.create_command_encoder(
                                                 &wgpu::CommandEncoderDescriptor {
                                                     label: Some(

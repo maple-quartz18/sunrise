@@ -260,6 +260,7 @@ pub unsafe fn draw_after_wgpu(
                     &groups,
                     &vertices,
                     wgpu::naga::ShaderStage::Vertex,
+                    use_icb,
                 )
             }?;
             vertex.add_to_residency(&residency)?;
@@ -287,6 +288,7 @@ pub unsafe fn draw_after_wgpu(
                             &[(0, group)],
                             &[],
                             wgpu::naga::ShaderStage::Fragment,
+                            use_icb,
                         )
                     }?);
                     fragment.add_to_residency(&residency)?;
@@ -301,6 +303,7 @@ pub unsafe fn draw_after_wgpu(
                         &groups,
                         &[],
                         wgpu::naga::ShaderStage::Fragment,
+                        use_icb,
                     )
                 }?);
                 fragment.add_to_residency(&residency)?;

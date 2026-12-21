@@ -136,6 +136,7 @@ pub unsafe fn render_bindings(
     groups: &[(u32, &wgpu::BindGroup)],
     vertex_buffers: &[(u32, &wgpu::Buffer, u64, u64)],
     stage: wgpu::naga::ShaderStage,
+    use_icb: bool,
 ) -> Result<RenderBindings, String> {
     use wgpu::hal::metal::MetalRustBindGroupResource as R;
     use wgpu::naga::back::msl::BindSamplerTarget;
@@ -161,7 +162,9 @@ pub unsafe fn render_bindings(
     let hal_pipeline = unsafe { pipeline.as_hal::<wgpu::hal::api::Metal>() }
         .ok_or("Metal render pipeline unavailable")?;
     let metal = hal_device.metal_rust_device();
-    let packed_slot = hal_pipeline.interop_resource_buffer_slot(stage);
+    let packed_slot = use_icb
+        .then(|| hal_pipeline.interop_resource_buffer_slot(stage))
+        .flatten();
     let mut resources = Vec::new();
     let mut buffer_bindings = Vec::new();
     let mut texture_bindings = Vec::new();
@@ -185,7 +188,12 @@ pub unsafe fn render_bindings(
                 | R::Texture { binding, .. }
                 | R::Sampler { binding, .. } => *binding,
             };
-            let Some(target) = hal_pipeline.interop_binding(stage, group_index, binding) else {
+            let target = if use_icb {
+                hal_pipeline.interop_icb_binding(stage, group_index, binding)
+            } else {
+                hal_pipeline.interop_binding(stage, group_index, binding)
+            };
+            let Some(target) = target else {
                 continue;
             };
             if packed_slot.is_some() && target.mutable && matches!(resource, R::Texture { .. }) {

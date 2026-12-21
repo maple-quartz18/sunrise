@@ -581,24 +581,8 @@ mod tests {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-        // The independent native argument-buffer probe below embeds a sampler.
-        // Requesting this feature makes wgpu create argument-buffer-capable samplers.
-        let required_features = if icb_test {
-            assert!(
-                adapter
-                    .features()
-                    .contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
-            );
-            wgpu::Features::TEXTURE_BINDING_ARRAY
-        } else {
-            wgpu::Features::empty()
-        };
         let (device, wgpu_queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features,
-                ..Default::default()
-            }))
-            .expect("wgpu device");
+            pollster::block_on(adapter.request_device(&Default::default())).expect("wgpu device");
 
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Metal 4 interop render target"),
@@ -704,41 +688,56 @@ mod tests {
                 "@group(0) @binding(0) var<uniform> tint: vec4<f32>; @group(0) @binding(1) var image: texture_2d<f32>; @group(0) @binding(2) var image_sampler: sampler; @vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4(p, 0., 1.); } @fragment fn fs() -> @location(0) vec4<f32> { return tint * textureSample(image, image_sampler, vec2(0.5, 0.5)); }".into()
             }),
         });
-        let wgpu_render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("wgpu render pipeline for Metal 4 interop"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &render_shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 8,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 0,
-                        shader_location: 0,
-                    }],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &render_shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(target_format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_render_pipeline = || {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wgpu render pipeline for Metal 4 interop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &render_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        }],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &render_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target_format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        if packed_icb_test {
+            let ordinary = make_render_pipeline();
+            let hal = unsafe { ordinary.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
+            assert!(
+                hal.interop_resource_buffer_slot(wgpu::naga::ShaderStage::Fragment)
+                    .is_none()
+            );
+        }
+        let wgpu_render_pipeline = if packed_icb_test {
+            wgpu::hal::metal::with_metal_rust_packed_icb(make_render_pipeline)
+        } else {
+            make_render_pipeline()
+        };
         if icb_test && !packed_icb_test {
             // Record whether this device accepts wgpu's direct texture/sampler bindings in an
             // ICB-capable pipeline. The non-textured pipeline above remains the rendering test.
@@ -1152,6 +1151,7 @@ mod tests {
                 vertex_groups,
                 &[(0, &vertex_buffer, 0, 24)],
                 wgpu::naga::ShaderStage::Vertex,
+                icb_test,
             )
         }
         .expect("build Metal 4 vertex table from wgpu resources");
@@ -1162,6 +1162,7 @@ mod tests {
                 &[(0, &render_group)],
                 &[],
                 wgpu::naga::ShaderStage::Fragment,
+                icb_test,
             )
         }
         .expect("build Metal 4 fragment table from wgpu resources");
@@ -1697,8 +1698,12 @@ mod tests {
                     cache: None,
                 })
             };
-            let opaque = split_pipeline("vs_opaque", "opaque");
-            let cutout = split_pipeline("vs_cutout", "cutout");
+            let (opaque, cutout) = wgpu::hal::metal::with_metal_rust_packed_icb(|| {
+                (
+                    split_pipeline("vs_opaque", "opaque"),
+                    split_pipeline("vs_cutout", "cutout"),
+                )
+            });
             let flags = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ICB terrain page flags"),
                 size: 9 * 4,
